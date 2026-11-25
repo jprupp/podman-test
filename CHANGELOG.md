@@ -8,7 +8,7 @@ and this project adheres to the
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-11-25
 
 ### Added
 - `withPod` and `withContainer`: run a pod of containers for as long as an
