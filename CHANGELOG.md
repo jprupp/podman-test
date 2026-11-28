@@ -8,6 +8,13 @@ and this project adheres to the
 
 ## [Unreleased]
 
+### Changed
+- containers 0.8 is allowed: the upper bound is now `< 0.9`. The library
+  uses `Data.Map.Strict` alone, and builds with containers 0.8.1 as it is.
+  The bound matters for Stackage, where a snapshot takes the containers
+  that its GHC ships: a snapshot whose GHC ships containers 0.8 would have
+  dropped the package, and with it the packages whose tests depend on it.
+
 ## [0.1.0] - 2026-11-25
 
 ### Added
