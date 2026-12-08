@@ -14,6 +14,9 @@ and this project adheres to the
   The bound matters for Stackage, where a snapshot takes the containers
   that its GHC ships: a snapshot whose GHC ships containers 0.8 would have
   dropped the package, and with it the packages whose tests depend on it.
+- The test of pods that run at once starts three pods, not eight: two are
+  enough to meet on a name or a socket, and a third starts between two
+  others. The other five only loaded the machine.
 
 ## [0.1.0] - 2026-11-25
 

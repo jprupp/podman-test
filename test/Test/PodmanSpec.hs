@@ -9,7 +9,7 @@
 -- Tests of the library against Podman: Redis, pinned by its digest, in pods
 -- reached through a socket of its own, through a bridge and through a port;
 -- a pod that needs no bridge and runs none;
--- two containers of a pod that talk on @localhost@; eight pods at once;
+-- two containers of a pod that talk on @localhost@; three pods at once;
 -- containers that stop, pods that are never ready, stale runs, specs that
 -- cannot run, and images built by several processes at once.
 --
@@ -154,12 +154,14 @@ spec = do
       withPod spec' $ \p ->
         exec p "client" ["redis-cli", "-h", "127.0.0.1", "ping"] `shouldReturn` "PONG"
 
-    podmanIt "runs eight pods at once, each with its own socket" $ do
-      answers <- replicateConcurrently 8 . withContainer redisNative $ \p -> do
+    -- two pods are enough to meet on a name or a socket; a third makes
+    -- the one that starts between two others
+    podmanIt "runs three pods at once, each with its own socket" $ do
+      answers <- replicateConcurrently 3 . withContainer redisNative $ \p -> do
         let a = address p "redis"
         (,) a <$> ping a
-      map snd answers `shouldBe` replicate 8 "+PONG\r\n"
-      length (nub (map fst answers)) `shouldBe` 8
+      map snd answers `shouldBe` replicate 3 "+PONG\r\n"
+      length (nub (map fst answers)) `shouldBe` 3
 
   describe "failures" $ do
     podmanIt "stops waiting when a container stops, and removes the pod" $ do
