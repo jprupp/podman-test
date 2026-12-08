@@ -16,7 +16,9 @@ and this project adheres to the
   dropped the package, and with it the packages whose tests depend on it.
 - The test of pods that run at once starts three pods, not eight: two are
   enough to meet on a name or a socket, and a third starts between two
-  others. The other five only loaded the machine.
+  others. The other five only loaded the machine. The test of a pod reached
+  on its own socket, and removed with its folder after, is that test too:
+  each of the three pods is checked so, one pod fewer for the suite.
 
 ## [0.1.0] - 2026-11-25
 

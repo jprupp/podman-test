@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- Tests of the library against Podman: Redis, pinned by its digest, in pods
--- reached through a socket of its own, through a bridge and through a port;
+-- reached through sockets of their own, through a bridge and through a port;
 -- a pod that needs no bridge and runs none;
 -- two containers of a pod that talk on @localhost@; three pods at once;
 -- containers that stop, pods that are never ready, stale runs, specs that
@@ -20,7 +20,7 @@ module Test.PodmanSpec (spec) where
 
 import Control.Concurrent.Async (mapConcurrently, replicateConcurrently)
 import Control.Exception (bracket, try)
-import Control.Monad (filterM, void)
+import Control.Monad (filterM, forM_, void)
 import Data.Bits ((.&.))
 import Data.ByteString.Char8 qualified as C
 import Data.List (isInfixOf, isPrefixOf, nub)
@@ -98,19 +98,6 @@ spec = do
   let podmanIt name test = it name $ either pendingWith (const test) usable
 
   describe "endpoints" $ do
-    podmanIt "reaches a service on its own socket, and removes the pod and its folder after" $ do
-      (name, dir) <- withContainer redisNative $ \p -> do
-        let a = address p "redis"
-        ping a `shouldReturn` "+PONG\r\n"
-        case a of
-          UnixSocket path -> do
-            base <- baseFolder
-            path `shouldSatisfy` (base `isPrefixOf`)
-            return (podName p, takeFolder path)
-          TcpPort _ _ -> fail "Not a socket"
-      podExists name `shouldReturn` False
-      doesDirectoryExist dir `shouldReturn` False
-
     podmanIt "bridges a TCP port to a socket of the user of the tests" $
       withContainer redisTcp {endpoints = [Bridged "redis" 6379]} $ \p -> do
         let a = address p "redis"
@@ -156,12 +143,21 @@ spec = do
 
     -- two pods are enough to meet on a name or a socket; a third makes
     -- the one that starts between two others
-    podmanIt "runs three pods at once, each with its own socket" $ do
+    podmanIt "runs three pods at once, each on its own socket, and removes each pod and its folder after" $ do
+      base <- baseFolder
       answers <- replicateConcurrently 3 . withContainer redisNative $ \p -> do
         let a = address p "redis"
-        (,) a <$> ping a
-      map snd answers `shouldBe` replicate 3 "+PONG\r\n"
-      length (nub (map fst answers)) `shouldBe` 3
+        answer <- ping a
+        case a of
+          UnixSocket path -> do
+            path `shouldSatisfy` (base `isPrefixOf`)
+            return (path, answer, podName p)
+          TcpPort _ _ -> fail "Not a socket"
+      [answer | (_, answer, _) <- answers] `shouldBe` replicate 3 "+PONG\r\n"
+      length (nub [path | (path, _, _) <- answers]) `shouldBe` 3
+      forM_ answers $ \(path, _, name) -> do
+        podExists name `shouldReturn` False
+        doesDirectoryExist (takeFolder path) `shouldReturn` False
 
   describe "failures" $ do
     podmanIt "stops waiting when a container stops, and removes the pod" $ do
