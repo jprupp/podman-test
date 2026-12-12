@@ -340,6 +340,26 @@ Podman a run uses.
 | `Test.Podman.Run` | the name and folder of a run, the clean-up of dead runs, locks of the machine |
 | `Test.Podman.Command` | running `podman` with a deadline, and `podmanUsable` |
 
+## Building and testing
+
+Nix is the builder for everyday work, chosen in `haskell-dev.toml`. Stack and Cabal work too, and are tested before a release.
+
+**With Nix.**
+
+```sh
+nix build             # podman-test: builds the library and runs its tests
+nix flake check       # the same, as the flake's check
+nix build .#docs      # the Haddock pages
+```
+
+`nix build` builds the library and runs its test suite in Nix's sandbox (nixpkgs' default `doCheck`). The suite starts containers, which need Podman, so see the note below before relying on that build. To use the package from another flake, add `inputs.podman-test.url = "github:jprupp/podman-test";` and take `podman-test.packages.${system}.default`. `flake.nix` names the project's binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user it trusts, or with `--accept-flake-config`. Nix sees only the files that git knows: `git add -N` a new file before a build.
+
+**With Stack.** `stack build` and `stack test`, on the snapshot of `stack.yaml`.
+
+**With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the repository (generated from `package.yaml` by hpack).
+
+**The project's own checks** run on Nix, because `haskell-dev.toml` says `builder = "nix"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build with Nix, run the tests and check the comments. `--stack` or `--cabal` on the command line runs them with Stack or Cabal instead.
+
 ## Development
 
 ```sh

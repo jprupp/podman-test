@@ -29,3 +29,6 @@ cabal.config
 
 # The work folder of the documentation (haskell-dev docs, of jprupp/tools)
 .stack-work-docs/
+
+# Links to the builds of haskell-dev (Nix, the default)
+.haskell-dev/
