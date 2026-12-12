@@ -333,7 +333,7 @@ Podman a run uses.
 
 ## Building and testing
 
-Nix is the builder for everyday work, chosen in `haskell-dev.toml`. Stack and Cabal work too, and are tested before a release.
+The package builds with Nix, Stack and Cabal. Its tests start containers, so they run for real only where Podman is: with Stack or Cabal on your machine. In the sandbox of a Nix build they are pending.
 
 **With Nix.**
 
@@ -349,7 +349,7 @@ nix build .#docs      # the Haddock pages
 
 **With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the repository (generated from `package.yaml` by hpack).
 
-**The project's own checks** run on Nix, because `haskell-dev.toml` says `builder = "nix"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build with Nix, run the tests and check the comments. `--stack` or `--cabal` on the command line runs them with Stack or Cabal instead.
+**The project's own checks** run on Stack, because `haskell-dev.toml` says `builder = "stack"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build, run the tests on real containers and check the comments. `--cabal` on the command line runs them with Cabal instead.
 
 ## Development
 
