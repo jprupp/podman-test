@@ -27,20 +27,14 @@
 --   host, mounted into each of its containers at 'socketFolder', and every
 --   endpoint of a service is a socket in it. Tests that run at once have
 --   folders of their own, so they cannot meet, and no port of the machine is
---   taken. A service that can listen on a Unix socket does so ('Native'); one
---   that listens only on TCP is bridged to a socket by a small container of
---   @socat@ in its pod ('Bridged'). A pod whose endpoints are all sockets has
---   no network at all.
+--   taken. A service that can listen on a Unix socket does so ('Native'). A
+--   pod whose endpoints are all sockets has no network at all.
 --
 -- * __TCP where a client needs it.__ Some clients can only connect to a host
 --   and a port. A 'Published' endpoint is published on a port of
 --   @127.0.0.1@ that Podman picks, and its 'Address' says which.
 --
--- * __A bridge only where it is needed.__ The bridge is one more container,
---   of one more image ('bridgeImage'). A pod has one when it has a 'Bridged'
---   endpoint, or when it waits until a 'Published' endpoint accepts
---   connections ('Accepts'). A pod of 'Native' and 'Published' endpoints
---   that is ready by another 'Readiness' runs the containers of its spec and
+-- * __No helper containers.__ A pod runs the containers of its spec and
 --   nothing else, so its tests need no image but their own.
 --
 -- * __Pods.__ The containers of a test are one pod: they share its network,
@@ -51,8 +45,11 @@
 --   run ("Test.Podman.Run").
 --
 -- * __Ready means ready.__ 'withPod' gives the pod to the action only once
---   every 'Readiness' of its spec holds: by default, once every endpoint
---   accepts connections.
+--   every 'Readiness' of its spec holds: by default, once every 'Native'
+--   endpoint accepts connections. A connection from the host to a
+--   'Published' port proves nothing, because the port is accepted before the
+--   service listens, so a pod with such an endpoint must say how it is ready
+--   (see 'Accepts').
 --
 -- * __Failures that explain themselves.__ When a pod does not become ready,
 --   or the action fails, the last lines of the log of every container are
@@ -97,8 +94,7 @@
 --   ("Test.Podman.Command").
 -- * A 'Native' socket is made by the service, as the user that it runs as in
 --   its container, which is not the user of the tests: the service must make
---   it open to everyone, as Redis does with @--unixsocketperm 777@. Bridged
---   sockets are made by the bridge, as the user of the tests.
+--   it open to everyone, as Redis does with @--unixsocketperm 777@.
 -- * The folders of the pods are open to everyone, for those services, under
 --   a base folder that is the user's alone: one that another user made, or a
 --   link, is refused with t'UnsafeFolder'.
@@ -139,7 +135,6 @@ module Test.Podman
     -- * Images
     Image (..),
     ImageSpec (..),
-    bridgeImage,
 
     -- * Errors
     PodError (..),
@@ -205,7 +200,8 @@ data PodSpec = PodSpec
 
 -- | A pod of these containers, of a name: ready once every endpoint of every
 -- container accepts connections, within a minute, and without a network
--- beyond the pod.
+-- beyond the pod. A pod with a 'Published' endpoint must set 'ready' to
+-- something else than this, or 'withPod' refuses it: see 'Accepts'.
 pod :: String -> [ContainerSpec] -> PodSpec
 pod name cs =
   PodSpec
@@ -262,9 +258,6 @@ container name image =
 data Endpoint
   = -- | the service listens on the Unix socket 'socketInside' of this name
     Native !String
-  | -- | the service listens on this TCP port, which a bridge joins to the
-    -- Unix socket of this name
-    Bridged !String !Int
   | -- | the service listens on this TCP port, which is published on a port
     -- of @127.0.0.1@ that Podman picks
     Published !String !Int
@@ -273,7 +266,6 @@ data Endpoint
 -- | The name of an endpoint.
 endpointName :: Endpoint -> String
 endpointName (Native n) = n
-endpointName (Bridged n _) = n
 endpointName (Published n _) = n
 
 -- | Where the folder of sockets of the pod is in each of its containers.
@@ -287,12 +279,11 @@ socketInside n = socketFolder </> (n <> ".sock")
 
 -- | What must hold before a pod is ready.
 data Readiness
-  = -- | the endpoint of this name accepts connections. For a socket of the
-    -- service, a connection from the tests is accepted; for a TCP port, one
-    -- from inside the pod, so that a bridge or a port forwarder that
-    -- accepts before the service listens is not taken for the service. The
-    -- connection from inside the pod is made by the bridge, so a pod that
-    -- waits this way for a 'Published' endpoint has a bridge.
+  = -- | the 'Native' endpoint of this name accepts connections from the
+    -- tests. This is refused, as a 'BadSpec', for a 'Published' endpoint: the
+    -- port forwarder of Podman accepts a connection from the host at once,
+    -- before the service listens, and then resets it, so that a connection
+    -- proves nothing. Use 'LogLine', 'Succeeds' or 'Probe' for a port.
     Accepts !String
   | -- | the log of this container has this text
     LogLine !String !String
@@ -307,15 +298,6 @@ instance Show Readiness where
   show (Succeeds c cmd) = unwords cmd <> " succeeds in " <> c
   show (Probe what _) = what
 
--- | The image of the bridges, pinned by its digest: socat on Alpine. It is
--- pulled for the first pod that needs a bridge, and a pod that needs none
--- never asks for it.
-bridgeImage :: Image
-bridgeImage =
-  Registry
-    "docker.io/alpine/socat:1.8.0.3\
-    \@sha256:2d83bdac2858b4bcfa57d478ce53ae3c18a1147a68db4f610454a2d60e5c19bc"
-
 -------------------------------------------------------------------------------
 -- Running pods
 -------------------------------------------------------------------------------
@@ -325,8 +307,7 @@ data Pod = Pod
   { full :: !String,
     folder :: !FilePath,
     endpoints :: !(Map String (Endpoint, Address)),
-    short :: ![String],
-    bridge :: !(Maybe String)
+    short :: ![String]
   }
 
 -- | What went wrong with a pod, other than a call to Podman.
@@ -354,8 +335,7 @@ instance Exception PodError
 --
 -- The images are pulled or built if they are not there, which only the
 -- first test of the machine waits for. Then the pod is made, its containers
--- started, a bridge started if the pod needs one, and every 'Readiness' of
--- its spec checked. If the pod is not ready in time, or the
+-- started, and every 'Readiness' of its spec checked. If the pod is not ready in time, or the
 -- action throws, the last lines of the log of each container go to the
 -- standard error before the pod is removed.
 withPod :: PodSpec -> (Pod -> IO a) -> IO a
@@ -367,28 +347,21 @@ withPod spec act = do
   let full = "pt-" <> runName <> "-" <> show n <> "-" <> spec.name
       dir = run </> show n
       eps = concatMap (.endpoints) spec.containers
-      -- the bridge makes the sockets of the bridged endpoints, and is where
-      -- a published port is tried from inside the pod
-      awaited = [endpoint | Accepts endpoint <- spec.ready]
-      needsBridge = any isBridged eps || or [endpointName e `elem` awaited | e <- eps, isPublished e]
   case [p | e <- eps, not (isPublished e), let p = dir </> (endpointName e <> ".sock"), length p > 107] of
     p : _ ->
       throwIO . BadSpec $
         "the socket " <> p <> " has a path longer than 107 bytes: use a shorter name, or PODMAN_TEST_DIR"
     [] -> return ()
   refs <- mapM (ensureImage . (.image)) spec.containers
-  bridgeRef <- if needsBridge then Just <$> ensureImage bridgeImage else return Nothing
   bracket (create full dir eps) (const (remove full dir)) $ \_ -> do
     forM_ (zip spec.containers refs) $ \(c, ref) -> start full dir c ref
-    forM_ bridgeRef $ \ref -> startBridge full dir eps ref
     addresses <- forM eps $ \e -> (,) (endpointName e) . (,) e <$> addressOf full dir e
     let p =
           Pod
             { full,
               folder = dir,
               endpoints = Map.fromList addresses,
-              short = map (.name) spec.containers,
-              bridge = full <> "-bridge" <$ bridgeRef
+              short = map (.name) spec.containers
             }
     (waitReady spec p >> act p) `onException` printLogs p
 
@@ -403,21 +376,24 @@ check spec
   | null spec.containers = Left "a pod needs a container"
   | n : _ <- filter (not . goodName) names = badName "container" n
   | n : _ <- dups names = Left ("two containers are named " <> n)
-  | "bridge" `elem` names = Left "the container name bridge is that of the bridge of the pod"
   | n : _ <- filter (not . goodName) eps = badName "endpoint" n
   | n : _ <- dups eps = Left ("two endpoints are named " <> n)
+  | n : _ <- [n | Accepts n <- spec.ready, n `elem` publishedNames] = Left (acceptsPort n)
   | otherwise = Right ()
   where
     names = map (.name) spec.containers
     eps = [endpointName e | c <- spec.containers, e <- c.endpoints]
+    publishedNames = [endpointName e | c <- spec.containers, e <- c.endpoints, isPublished e]
+    acceptsPort n =
+      unwords
+        [ "the endpoint",
+          n,
+          "is a published port, which accepts a connection from the host before the service listens:",
+          "set ready to LogLine, Succeeds or Probe, not Accepts"
+        ]
     goodName s = not (null s) && all (\c -> isAsciiLower c || isDigit c || c == '-') s
     badName what n = Left ("the " <> what <> " name " <> show n <> " is not lowercase letters, digits and dashes")
     dups xs = [x | x <- nub xs, length (filter (== x) xs) > 1]
-
-isBridged :: Endpoint -> Bool
-isBridged = \case
-  Bridged _ _ -> True
-  _ -> False
 
 isPublished :: Endpoint -> Bool
 isPublished = \case
@@ -475,24 +451,6 @@ start full dir c ref =
       <> [ref]
       <> c.command
 
--- | Start the bridge of a pod: a socat for each 'Bridged' endpoint, which
--- makes the socket and joins each connection to it to the port of the
--- service. It runs as root of its container, which is the user of the tests
--- on the host, so the sockets are theirs. A pod without a 'Bridged' endpoint
--- has one too when it waits for a 'Published' endpoint to accept
--- connections: the bridge is where that port is tried from inside the pod.
-startBridge :: String -> FilePath -> [Endpoint] -> String -> IO ()
-startBridge full dir eps ref =
-  void . podman $
-    runArgs full dir "bridge" <> ["--memory", "64m", "--entrypoint", "sh", ref, "-c", script]
-  where
-    script =
-      concat
-        [ "socat UNIX-LISTEN:" <> socketInside n <> ",fork,mode=777,unlink-early TCP:127.0.0.1:" <> show p <> " & "
-        | Bridged n p <- eps
-        ]
-        <> "while :; do sleep 3600; done"
-
 -- | The address of an endpoint of a pod that runs. The ports of a pod are
 -- published by the pod itself, so the port of a 'Published' endpoint is
 -- asked of the container that Podman keeps for the network of the pod: it
@@ -500,7 +458,6 @@ startBridge full dir eps ref =
 addressOf :: String -> FilePath -> Endpoint -> IO Address
 addressOf full dir = \case
   Native n -> return (UnixSocket (dir </> (n <> ".sock")))
-  Bridged n _ -> return (UnixSocket (dir </> (n <> ".sock")))
   Published _ p -> do
     infra <- podman ["pod", "inspect", full, "--format", "{{.InfraContainerID}}"]
     out <- podman ["port", infra, show p <> "/tcp"]
@@ -535,8 +492,7 @@ holds p = \case
   Accepts n -> case Map.lookup n p.endpoints of
     Nothing -> throwIO (NoSuch n)
     Just (Native _, a) -> accepts a
-    Just (Bridged _ port, a) -> (&&) <$> accepts a <*> inside port
-    Just (Published _ port, _) -> inside port
+    Just (Published _ _, _) -> throwIO (BadSpec (show (Accepts n) <> " is not allowed for a published port"))
   LogLine c text -> isInfixOf text <$> logs p c
   Succeeds c cmd -> do
     (code, _, _) <- podmanStatus 120 (["exec", containerName p c] <> cmd)
@@ -544,12 +500,6 @@ holds p = \case
   Probe _ f -> f p
   where
     accepts a = either (const False) (const True) <$> try @SomeException (connectTo a >>= close)
-    -- a TCP connection to the port, from the bridge, in the network of the pod
-    inside port = case p.bridge of
-      Nothing -> return False
-      Just b -> do
-        (code, _, _) <- podmanStatus 120 ["exec", b, "socat", "-u", "OPEN:/dev/null", "TCP:127.0.0.1:" <> show port]
-        return (code == ExitSuccess)
 
 -- | The containers of a pod that have stopped, if any.
 stopped :: Pod -> IO [String]
@@ -559,7 +509,7 @@ stopped p = do
 
 -- | Print the last lines of the log of every container of a pod.
 printLogs :: Pod -> IO ()
-printLogs p = forM_ (p.short <> ["bridge" | Just _ <- [p.bridge]]) $ \c -> do
+printLogs p = forM_ p.short $ \c -> do
   r <- try @SomeException (podmanStatus 60 ["logs", "--tail", "40", containerName p c])
   case r of
     Right (_, out, err) -> hPutStrLn stderr ("--- the log of " <> containerName p c <> ":\n" <> out <> err)

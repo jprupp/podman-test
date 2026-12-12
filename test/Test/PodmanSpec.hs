@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- Tests of the library against Podman: Redis, pinned by its digest, in pods
--- reached through sockets of their own, through a bridge and through a port;
--- a pod that needs no bridge and runs none;
+-- reached through sockets of their own and through a published port;
+-- a pod that runs only the containers of its spec;
 -- two containers of a pod that talk on @localhost@; three pods at once;
 -- containers that stop, pods that are never ready, stale runs, specs that
 -- cannot run, and images built by several processes at once.
@@ -36,9 +36,8 @@ import System.Directory
 import System.Environment (setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.Posix.Files (createSymbolicLink, fileMode, fileOwner, getFileStatus, setFileMode)
+import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, setFileMode)
 import System.Posix.Types (FileMode)
-import System.Posix.User (getEffectiveUserID)
 import Test.Hspec
 import Test.Podman
 import Test.Podman.Command (findPodman, machineFolders, podmanEnvironment, podmanStatus)
@@ -78,6 +77,11 @@ redisNative =
       endpoints = [Native "redis"]
     }
 
+-- | A pod of a Redis on a published port, with the default readiness of 'pod',
+-- which a published port refuses.
+published :: PodSpec
+published = pod "published" [redisTcp {endpoints = [Published "redis" 6379]}]
+
 -- | What Redis answers to PING at an address.
 ping :: Address -> IO String
 ping a = bracket (connectTo a) close $ \s -> do
@@ -98,18 +102,8 @@ spec = do
   let podmanIt name test = it name $ either pendingWith (const test) usable
 
   describe "endpoints" $ do
-    podmanIt "bridges a TCP port to a socket of the user of the tests" $
-      withContainer redisTcp {endpoints = [Bridged "redis" 6379]} $ \p -> do
-        let a = address p "redis"
-        ping a `shouldReturn` "+PONG\r\n"
-        case a of
-          UnixSocket path -> do
-            me <- getEffectiveUserID
-            fileOwner <$> getFileStatus path `shouldReturn` me
-          TcpPort _ _ -> expectationFailure "Not a socket"
-
     podmanIt "publishes a TCP port on the loopback interface" $
-      withContainer redisTcp {endpoints = [Published "redis" 6379]} $ \p -> do
+      withPod (published {ready = [LogLine "redis" "Ready to accept"]}) $ \p -> do
         let a = address p "redis"
         case a of
           TcpPort host port -> do
@@ -118,13 +112,23 @@ spec = do
           UnixSocket _ -> expectationFailure "Not a port"
         ping a `shouldReturn` "+PONG\r\n"
 
-    podmanIt "runs no bridge in a pod of published ports that is ready by a command of its own" $ do
-      let published = redisTcp {endpoints = [Published "redis" 6379]}
-          byCommand = (pod "plain" [published]) {ready = [Succeeds "redis" ["redis-cli", "ping"]]}
-      withPod byCommand $ \p -> do
+    podmanIt "runs only the containers of its spec, and reaches a published port once the log says it is ready" $ do
+      let byLog = published {ready = [LogLine "redis" "Ready to accept"]}
+      withPod byLog $ \p -> do
         containerExists (containerName p "redis") `shouldReturn` True
-        containerExists (containerName p "bridge") `shouldReturn` False
         ping (address p "redis") `shouldReturn` "+PONG\r\n"
+
+    podmanIt "reaches a published port once a probe of its own says so" $ do
+      let byProbe = published {ready = [Probe "redis answers" (\p -> (== "+PONG\r\n") <$> ping (address p "redis"))]}
+      withPod byProbe $ \p -> ping (address p "redis") `shouldReturn` "+PONG\r\n"
+
+    it "refuses to wait for a published port with Accepts, and says what to use instead" $ do
+      let refused = \case
+            BadSpec why -> all (`isInfixOf` why) ["LogLine", "Succeeds", "Probe"]
+            _ -> False
+      -- explicitly, and by the default readiness of pod
+      withPod (published {ready = [Accepts "redis"]}) (\_ -> return ()) `shouldThrow` refused
+      withPod published (\_ -> return ()) `shouldThrow` refused
 
   describe "pods" $ do
     podmanIt "lets the containers of a pod reach each other on localhost" $ do

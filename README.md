@@ -59,19 +59,18 @@ place of ports, and with no helper container left running to clean up.
   service is a socket in it. Tests that run at once have folders of their own,
   so their names never meet, and no port of the machine is taken. A pod whose
   endpoints are all sockets has no network at all.
-- **A bridge for services that only speak TCP.** A small container of
-  [socat](http://www.dest-unreach.org/socat/) in the pod joins each connection
-  to a socket to the port of the service, which needs nothing installed. A pod
-  that needs no bridge runs none: see [Endpoints](#endpoints).
-- **TCP where a client needs it.** A port can still be published on
-  `127.0.0.1`, on a port that Podman picks, for a client that only takes a host
-  and a port.
+- **TCP where a client needs it.** A service that only speaks TCP has its port
+  published on `127.0.0.1`, on a port that Podman picks, for a client that only
+  takes a host and a port. A pod runs the containers of its spec and nothing
+  else: no helper container, no image but your own.
 - **The next run is the reaper.** Every pod carries the name of its run: the
   process ID and the start time of its process. A run removes its pods when its
   tests end, and the first pod of every run removes the pods of runs whose
   process is gone. No container is left running to watch.
-- **Ready means ready.** A test gets its pod once every endpoint accepts
-  connections, or once whatever else you name holds.
+- **Ready means ready.** A test gets its pod once every socket accepts
+  connections, or once whatever else you name holds. A published port cannot
+  be tested by connecting to it from the host, so it needs a readiness that
+  you name.
 - **Pinned images.** An image of a registry is named by its digest; one built
   from a recipe is tagged by the hash of the recipe. Eight processes that need
   the same image pull or build it once.
@@ -134,7 +133,6 @@ An endpoint is how a test reaches a service, and its name names its socket.
 | Endpoint | The service | The test reaches it at |
 | --- | --- | --- |
 | `Native "db"` | listens on the socket `socketInside "db"`, which is `/podman-test/db.sock` | `UnixSocket` in the folder of the pod |
-| `Bridged "db" 5432` | listens on TCP port 5432 | `UnixSocket` in the folder of the pod, through the bridge |
 | `Published "db" 5432` | listens on TCP port 5432 | `TcpPort "127.0.0.1"` and a port that Podman picked |
 
 `connectTo` opens a socket to an `Address`, and `sockAddr` gives it as the
@@ -147,19 +145,11 @@ test and the service. The service makes the socket as the user that it runs as
 in its container, which is not the user of the tests, so it has to make it open
 to everyone, as Redis does with `--unixsocketperm 777`.
 
-**Bridged** works with any service. The bridge runs as root of its container,
-which rootless Podman maps to the user of the tests, so the socket is theirs.
-
-**Published** is for clients that only take a host and a port. The pod then
-has a network, which it does not need otherwise.
-
-**The bridge** is one more container in the pod, of one more image: socat on
-Alpine, pulled from Docker Hub by its digest. A pod has one in two cases: it
-has a `Bridged` endpoint, or it waits until a `Published` endpoint accepts
-connections, which is what `pod` asks for every endpoint. A pod of `Native`
-and `Published` endpoints that is ready by something else, such as `Succeeds`
-or `LogLine`, runs the containers of its spec and nothing else. Tests that
-must pull no image at all use such a pod, with images that the machine has.
+**Published** is for services that only listen on TCP, and for clients that
+only take a host and a port. The pod then has a network, which it does not
+need otherwise. Podman publishes the port on `127.0.0.1`, on a port that it
+picks, and `address` says which. The pod must say how it is ready, with
+`LogLine`, `Succeeds` or `Probe`: see [Readiness](#readiness).
 
 ## Pods of several containers
 
@@ -187,11 +177,13 @@ reach the Internet by mistake.
 
 `withPod` gives the pod to the action once every `Readiness` of its spec holds,
 in their order, within `readyWithin` seconds, 60 by default. `pod` sets
-`ready` to `Accepts` for every endpoint.
+`ready` to `Accepts` for every endpoint, which is right for `Native` sockets.
+A pod with a `Published` endpoint must set `ready` itself: `withPod` refuses it
+with `BadSpec` otherwise.
 
 | Readiness | Holds when |
 | --- | --- |
-| `Accepts "db"` | the endpoint accepts a connection; for a port, from inside the pod, through the bridge, so that a bridge or a port forwarder that accepts before the service listens does not count |
+| `Accepts "db"` | the `Native` endpoint accepts a connection from the tests. Refused for a `Published` endpoint: the port forwarder of Podman accepts a connection from the host at once, before the service listens, and then resets it, so a connection proves nothing |
 | `LogLine "db" "ready to accept"` | the log of the container has the text |
 | `Succeeds "db" ["pg_isready"]` | the command succeeds in the container |
 | `Probe "the schema is loaded" check` | `check :: Pod -> IO Bool` says so |
@@ -283,9 +275,8 @@ aroundAll (withContainer redis) $
 - **macOS**: Podman runs its containers in a virtual machine, whose shared
   folders do not carry sockets. Use `Published` endpoints there.
 - **Permissions.** Rootless Podman maps root of a container to you, and its
-  other users to subordinate IDs that are not you. A bridged socket is made
-  by root of the bridge, so it is yours. A native socket is made by the
-  service as its own user, so it must be open to everyone, and the folder of
+  other users to subordinate IDs that are not you. A native socket is made by
+  the service as its own user, so it must be open to everyone, and the folder of
   each pod is open to everyone so that the service can make it there. Other
   users of the machine are kept out by the base folder above them all,
   which is yours alone: made with no access for anyone else, and refused,
@@ -305,7 +296,7 @@ aroundAll (withContainer redis) $
 - **A pod is not ready**: the logs of its containers are on the standard error.
   `readyWithin` gives a slow service more time.
 - **Connection refused on a `Native` socket**: the service made it for its own
-  user only. Make it open to everyone, or use `Bridged`.
+  user only. Make it open to everyone, or use a `Published` port.
 - **Another folder for the sockets**: set `PODMAN_TEST_DIR`. It is made
   private to you, and refused if it belongs to someone else.
 - **`UnsafeFolder`**: the base folder is not yours alone, as when another

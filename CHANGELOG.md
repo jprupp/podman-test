@@ -8,7 +8,23 @@ and this project adheres to the
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
+### Removed
+- Breaking: the `Bridged` endpoint, `bridgeImage` and the container of socat.
+  A pod now runs the containers of its spec and nothing else, and pulls no
+  image but its own. A service that only listens on TCP uses a `Published`
+  endpoint.
+
 ### Changed
+- Breaking: `Accepts` is for `Native` endpoints only. Podman publishes a port
+  with a forwarder that accepts a connection from the host at once, before
+  the service listens, and then resets it, so a connection from the host
+  proves nothing. `withPod` refuses a spec that waits with `Accepts` for a
+  `Published` endpoint, with a `BadSpec` that says to use `LogLine`,
+  `Succeeds` or `Probe`. The default of `pod` is still `Accepts` for every
+  endpoint, so a pod with a `Published` endpoint and no readiness of its own
+  is refused with that error too.
 - containers 0.8 is allowed: the upper bound is now `< 0.9`. The library
   uses `Data.Map.Strict` alone, and builds with containers 0.8.1 as it is.
   The bound matters for Stackage, where a snapshot takes the containers
