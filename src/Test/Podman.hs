@@ -20,6 +20,8 @@
 -- it fails; tests that run in parallel must not meet; and the test has to
 -- wait until the service answers. This library does those things, for any
 -- test framework: it is plain 'IO', in the shape of 'Control.Exception.bracket'.
+-- Where there is no Podman, as in the sandbox of a Nix build, "Test.Process"
+-- runs the program as a plain process instead, and "Test.Backend" chooses.
 --
 -- = Design
 --
@@ -157,22 +159,13 @@ import Data.List (isInfixOf, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import GHC.Clock (getMonotonicTime)
-import Network.Socket
-  ( Family (..),
-    SockAddr (..),
-    Socket,
-    SocketType (..),
-    close,
-    connect,
-    defaultProtocol,
-    socket,
-    tupleToHostAddress,
-  )
+import Network.Socket (close)
 import System.Directory (createDirectory, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (setFileMode)
+import Test.Address (Address (..), connectTo, sockAddr)
 import Test.Podman.Command (PodmanError (..), podman, podmanPath, podmanStatus, podmanUsable, podmanWithin)
 import Test.Podman.Image (Image (..), ImageSpec (..), ensureImage)
 import Test.Podman.Run (UnsafeFolder (..), nextNumber, removeStale, runFolder, runLabel, runName)
@@ -543,28 +536,3 @@ execWithin secs p c cmd = podmanWithin secs (["exec", containerName p c] <> cmd)
 -- standard error.
 logs :: Pod -> String -> IO String
 logs p c = (\(_, out, err) -> out <> err) <$> podmanStatus 60 ["logs", containerName p c]
-
--------------------------------------------------------------------------------
--- Addresses
--------------------------------------------------------------------------------
-
--- | Where the tests reach an endpoint.
-data Address
-  = -- | a Unix socket at this path on the host
-    UnixSocket !FilePath
-  | -- | a TCP port of this host, which is always @127.0.0.1@
-    TcpPort !String !Int
-  deriving (Eq, Ord, Show)
-
--- | The address as the @network@ package takes it.
-sockAddr :: Address -> SockAddr
-sockAddr (UnixSocket path) = SockAddrUnix path
-sockAddr (TcpPort _ port) = SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1))
-
--- | A socket connected to an address. The caller closes it.
-connectTo :: Address -> IO Socket
-connectTo a = bracketOnError (socket family Stream defaultProtocol) close $ \s -> s <$ connect s (sockAddr a)
-  where
-    family = case a of
-      UnixSocket _ -> AF_UNIX
-      TcpPort _ _ -> AF_INET

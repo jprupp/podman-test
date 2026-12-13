@@ -10,6 +10,12 @@ that run in parallel never meet, a container never outlives its test, and a
 test starts only once its services answer. It works with any test framework:
 it is plain `IO`, in the shape of `bracket`.
 
+Under Nix there is no container: the sandbox of a Nix build has no Podman, so
+there the library starts the program as a plain process, from its path in the
+Nix store, with the same care: a private folder, readiness, clean-up. One test
+runs either way: see [Plain processes](#plain-processes) and
+[Choosing the back end](#choosing-the-back-end).
+
 - [Changelog](https://github.com/jprupp/podman-test/blob/master/CHANGELOG.md)
 - [Report a bug](https://github.com/jprupp/podman-test/issues)
 
@@ -24,6 +30,8 @@ it is plain `IO`, in the shape of `bracket`.
 - [Readiness](#readiness)
 - [Images](#images)
 - [Parallel runs and clean-up](#parallel-runs-and-clean-up)
+- [Plain processes](#plain-processes)
+- [Choosing the back end](#choosing-the-back-end)
 - [With hspec](#with-hspec)
 - [Requirements and limits](#requirements-and-limits)
 - [Nix](#nix)
@@ -243,6 +251,98 @@ removed when its action ends. When a run is killed, its pods stay until the
 first pod of a later run removes them, with their folders. Nothing of a run
 whose process still exists is ever removed.
 
+## Plain processes
+
+`Test.Process` runs a program as a plain process for as long as an action, as
+`withPod` runs a pod. It is the back end for the sandbox of a Nix build, which
+has the program among its inputs but has no Podman, and it imports nothing
+about Podman. Under Nix, the library starts plain processes and no container.
+
+```haskell
+import Test.Address (connectTo)
+import Test.Process
+
+echo :: FilePath -> Program
+echo python =
+  (program "echo" python (AskVersion ["--version"] "Python 3.13.9"))
+    { listen = ListenOnSocket "echo.sock"
+    , arguments = \p -> [inFolder p "echo.py", inFolder p "echo.sock"]
+    , files = \_ -> [("echo.py", script), ("password", "4f1c...")]
+    , ready = ReadyOnConnect
+    }
+
+main :: IO ()
+main = withProgram (echo "/nix/store/...-python3/bin/python3") $ \r -> do
+  s <- connectTo (programAddress r)
+  ...
+```
+
+- **The program is named by its absolute path**, never looked up on the
+  `PATH`: under Nix, a path of the store, which names one build exactly. It is
+  asked its version first, and a version other than the one you expect is an
+  error (`WrongVersion`). `NoVersionCheck` says, explicitly, that a program
+  cannot be asked.
+- **A private folder.** Each program runs in a folder of its own, open to you
+  alone, which is its working folder and its `HOME`, and is removed when the
+  action ends.
+- **A socket first, else a random port.** `ListenOnSocket` puts the socket in
+  the folder. `ListenOnLoopback` gives the program a port of `127.0.0.1` that
+  the system chose a moment before; if another process took it meanwhile, the
+  program fails to bind, says so in its output, which `portTaken` recognises,
+  and is started again on another port, five times at most.
+- **Secrets off the command line**, which every user of the machine can read
+  with `ps`: give a password in the program's `environment`, or in one of its
+  `files`, which are written into its folder before it starts, open to you
+  alone, and named in its `arguments`.
+- **Ready means ready, with no sleeps.** `ReadyOnLine` waits for a line of its
+  output, `ReadyOnConnect` for its address to accept a connection, and
+  `ReadyOnProbe` for a check of yours. A connection or a check that fails is
+  tried again at once, with no pause to guess at; the only clock is
+  `readyWithin`, the most it may take. A program that ends before it is ready
+  is reported at once, with its last lines.
+- **Stopped with its children**: it runs in a process group of its own, which
+  gets `SIGTERM`, and `SIGKILL` after `stopWithin` seconds. If the action
+  throws, the last lines of its output go to the standard error.
+- **Restarts and crashes**: `restartProgram` and `crashProgram` start it again
+  on the same address, after a clean stop or after `SIGKILL`.
+- **Crashed runs.** A run records each of its processes, with its start time,
+  in its folder under `$XDG_RUNTIME_DIR/test-process` (or `test-process-UID`
+  in the temporary folder, or `TEST_PROCESS_DIR`). The first program of the
+  next run kills the processes of runs that are gone, if they still have the
+  recorded start time, so a process that got the number of a dead one is
+  never touched, and removes their folders. This reads `/proc`: it is for
+  Linux.
+
+## Choosing the back end
+
+`Test.Backend` chooses, once for a run, between plain processes and pods. You
+name, for each program your tests need, an environment variable that holds its
+path in the Nix store; your flake sets them in its check phase and its
+development shell.
+
+| The variables | The back end |
+| --- | --- |
+| all set | plain processes, from those paths |
+| none set | Podman pods |
+| some set | an error that names which are set and which are not |
+| none set, and Podman cannot run | an error that says why: never a skip |
+
+```haskell
+import Test.Backend
+
+spec :: Spec
+spec = do
+  backend <- runIO (chooseBackend ["MYAPP_TEST_REDIS"])
+  it "answers PING" $
+    withService backend redis $ \address -> ...
+```
+
+A `Service` holds both ways of running one program, the program from its path
+and the pod, and `withService` gives the action its address either way. A test
+that needs more of its back end, such as a restart, matches on the `Backend`
+and calls that back end itself. The names of the variables are yours: the
+library knows nothing about the programs of a package.
+
 ## With hspec
 
 `podmanUsable` says whether Podman can run here, and why not, so that a machine
@@ -283,6 +383,12 @@ aroundAll (withContainer redis) $
   with `UnsafeFolder`, if another user made it first or it is a link. That
   matters for `/tmp/podman-test-UID` and for `PODMAN_TEST_DIR`; the default,
   under `$XDG_RUNTIME_DIR`, is private already.
+- **Services without passwords.** A port of `127.0.0.1` can be reached by any
+  user of the machine, whether Podman publishes it or a plain process listens
+  on it. Give each service that has authentication a password of its own,
+  chosen at random by the test, in a variable or a file, never on a command
+  line. A service with no authentication of its own has no such protection:
+  prefer a socket for it.
 - **Paths of sockets** are at most 107 bytes on Linux. The folder is short, but
   a long name of an endpoint can still pass it; the library says so before it
   starts anything.
@@ -303,6 +409,12 @@ aroundAll (withContainer redis) $
   user made `/tmp/podman-test-UID` before you. Remove it, or choose another
   with `PODMAN_TEST_DIR`.
 - **What a run left**: `podman pod ps --filter label=podman-test.run`.
+- **`WrongVersion`**: the program is not the build your tests expect. Under
+  Nix, the flake's input changed; elsewhere, the variable names another file.
+- **`SomeSet`**: a shell sets some of the variables of the programs and not
+  the others. Set all of them, or none.
+- **`NoBackend`**: no variable is set and Podman cannot run. Run the tests
+  under the flake (`nix build`, or `nix develop`), or set up Podman.
 
 ## Nix
 
@@ -330,10 +442,16 @@ Podman a run uses.
 | `Test.Podman.Image` | images of a registry and built images, pulled or built once |
 | `Test.Podman.Run` | the name and folder of a run, the clean-up of dead runs, locks of the machine |
 | `Test.Podman.Command` | running `podman` with a deadline, and `podmanUsable` |
+| `Test.Process` | programs run as plain processes, for the sandbox of a Nix build |
+| `Test.Process.Run` | what both back ends know of a run: its name, whether a run is going, private folders |
+| `Test.Backend` | the choice between plain processes and pods, from the variables of the programs |
+| `Test.Address` | `Address`, where a test reaches a service, the same for both back ends |
 
 ## Building and testing
 
-The package builds with Nix, Stack and Cabal. Its tests start containers, so they run for real only where Podman is: with Stack or Cabal on your machine. In the sandbox of a Nix build they are pending.
+The package builds with Nix, Stack and Cabal. Its tests of pods start containers, so they run for real only where Podman is: with Stack or Cabal on your machine. Its tests of plain processes and of the choice of a back end need no Podman, and run everywhere.
+
+In the sandbox of a Nix build, the flake sets `PODMAN_TEST_SKIP`, so the tests of pods are pending there without asking Podman, and `TEST_PROCESS_PYTHON`, the Python of nixpkgs that the tests of plain processes run, which makes it an input of the build. Elsewhere those tests take the first `python3` on the `PATH`, and are pending where there is none.
 
 **With Nix.**
 
@@ -343,7 +461,7 @@ nix flake check       # the same, as the flake's check
 nix build .#docs      # the Haddock pages
 ```
 
-`nix build` builds the library and runs its test suite in Nix's sandbox (nixpkgs' default `doCheck`). The suite starts containers, which need Podman, so see the note below before relying on that build. To use the package from another flake, add `inputs.podman-test.url = "github:jprupp/podman-test";` and take `podman-test.packages.${system}.default`. `flake.nix` names the project's binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user it trusts, or with `--accept-flake-config`. Nix sees only the files that git knows: `git add -N` a new file before a build.
+`nix build` builds the library and runs its test suite in Nix's sandbox (nixpkgs' default `doCheck`). There, the tests of plain processes run, and those of pods are pending: see above. To use the package from another flake, add `inputs.podman-test.url = "github:jprupp/podman-test";` and take `podman-test.packages.${system}.default`. `flake.nix` names the project's binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user it trusts, or with `--accept-flake-config`. Nix sees only the files that git knows: `git add -N` a new file before a build.
 
 **With Stack.** `stack build` and `stack test`, on the snapshot of `stack.yaml`.
 
@@ -355,7 +473,7 @@ nix build .#docs      # the Haddock pages
 
 ```sh
 stack build
-stack test                 # runs real containers; pending without Podman
+stack test                 # runs real containers and processes
 ```
 
 For the time between two commits there is a faster loop, `haskell-dev`, from

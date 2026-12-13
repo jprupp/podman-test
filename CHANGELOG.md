@@ -6,7 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
-## [Unreleased]
+## [0.3.0] - Unreleased
+
+### Added
+- `Test.Process`, a second back end: a program run as a plain process for as
+  long as an action, for the sandbox of a Nix build, which has no Podman. The
+  program is named by its absolute path, never looked up on the `PATH`, and
+  asked its version first (`AskVersion`, or an explicit `NoVersionCheck`). It
+  runs in a folder of its own, open to the user alone, listens on a socket
+  there or on a random port of the loopback interface (started again on
+  another port, five times at most, when the port was taken), gets its secrets
+  in variables or in files of its folder open to the user alone, never on its
+  command line, and is ready by a line of its output, a connection or a probe,
+  with no sleeps. It is stopped with its process group however the action
+  ends, and the next run kills what a crashed run left behind, checking the
+  start time of each process first. Linux only. The module imports nothing
+  about Podman.
+- `Test.Backend`, the choice between the two back ends from environment
+  variables that the caller names, one for each program, holding its path in
+  the Nix store: all set gives plain processes, none set gives Podman, some
+  set is an error, and none set without Podman is an error too, never a skip.
+  `withService` runs one program either way and gives its address.
+- `Test.Address`, which now holds `Address`, `sockAddr` and `connectTo`, for
+  both back ends. `Test.Podman` exports them as before.
+- `Test.Process.Run`, the name of a run, the test of whether a run is going
+  and `privateFolder`, shared by both back ends. `Test.Podman.Run` exports
+  them as before.
+- The README says that a port of the loopback interface is open to every user
+  of the machine, so a service without authentication of its own has no
+  protection there.
+
+### Changed
+- The message of `UnsafeFolder` names both variables that choose another
+  folder, `PODMAN_TEST_DIR` and `TEST_PROCESS_DIR`.
+- The Nix build runs the tests of plain processes and of the choice of a back
+  end, with the Python of nixpkgs (`TEST_PROCESS_PYTHON`), and leaves the
+  tests of pods pending (`PODMAN_TEST_SKIP`).
 
 ## [0.2.0] - 2026-12-12
 

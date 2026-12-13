@@ -38,6 +38,9 @@
 -- which is in memory and private to the user, or @\/tmp\/podman-test-UID@
 -- where there is no runtime folder. @PODMAN_TEST_DIR@ chooses another.
 --
+-- The name of a run, the test of whether a run is going and 'privateFolder'
+-- are shared with the plain-process back end, in "Test.Process.Run".
+--
 -- = Private to the user
 --
 -- The folder of each pod is open to everyone, so that a service that runs
@@ -72,10 +75,8 @@ module Test.Podman.Run
 where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (Exception, SomeException, bracket, catch, evaluate, throwIO, try)
+import Control.Exception (SomeException, bracket, catch, try)
 import Control.Monad (forM_, unless, void, when)
-import Data.Bits ((.&.))
-import Data.Char (isDigit)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Map.Strict qualified as Map
 import GHC.IO.Handle.Lock (LockMode (..), hLock)
@@ -86,68 +87,17 @@ import System.Directory
     removeDirectoryRecursive,
   )
 import System.Environment (lookupEnv)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath ((</>))
 import System.IO (IOMode (..), hClose, openFile)
-import System.IO.Error (isAlreadyExistsError)
 import System.IO.Unsafe (unsafePerformIO)
-import System.Posix.Directory (createDirectory)
-import System.Posix.Files
-  ( fileMode,
-    fileOwner,
-    getSymbolicLinkStatus,
-    isDirectory,
-    isSymbolicLink,
-    setFileMode,
-  )
-import System.Posix.Process (getProcessID)
 import System.Posix.User (getEffectiveUserID)
 import Test.Podman.Command (podman)
+import Test.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
 
 -- | The label that every pod and container of a run carries, with the name
 -- of the run as its value.
 runLabel :: String
 runLabel = "podman-test.run"
-
--- | The name of this run: its process ID and the start time of its process,
--- joined by a dash, as in @4242-918273@.
-runName :: String
-runName = unsafePerformIO $ do
-  pid <- show <$> getProcessID
-  started <- maybe "0" id <$> startTime pid
-  return (pid <> "-" <> started)
-{-# NOINLINE runName #-}
-
--- | The start time of a process, in the clock ticks since the boot of the
--- machine that the kernel counts, if the process exists and the system has
--- @\/proc@.
-startTime :: String -> IO (Maybe String)
-startTime pid = do
-  r <- try (readFile ("/proc" </> pid </> "stat") >>= evaluate . fieldOf)
-  return $ case r of
-    Left (_ :: SomeException) -> Nothing
-    Right v -> v
-  where
-    -- the name of the program, the second field, may hold spaces and
-    -- brackets, so the fields are counted from after its last bracket: the
-    -- start time is the 22nd field, the 20th after the name
-    fieldOf s = case drop 19 (words (afterName s)) of
-      t : _ | all isDigit t -> Just t
-      _ -> Nothing
-    afterName s = case break (== ')') (reverse s) of
-      (rest, _ : _) -> reverse rest
-      _ -> s
-
--- | Whether the run of this name is still going: its process exists and
--- started when the name says. Where there is no @\/proc@, every run is taken
--- to be going, so that nothing of a live run is ever removed.
-alive :: String -> IO Bool
-alive name = case break (== '-') name of
-  (pid, '-' : started)
-    | not (null pid),
-      all isDigit pid -> do
-        proc <- doesDirectoryExist "/proc/self"
-        if not proc then return True else (== Just started) <$> startTime pid
-  _ -> return True
 
 -- | The folder under which every run has its own: @PODMAN_TEST_DIR@ if it is
 -- set, @$XDG_RUNTIME_DIR\/podman-test@ if there is a runtime folder, and
@@ -167,40 +117,6 @@ privateBase = do
   dir <- baseFolder
   privateFolder dir
   return dir
-
--- | A folder that cannot be made private to the user, and why.
-data UnsafeFolder = UnsafeFolder !FilePath !String
-  deriving (Eq)
-
-instance Show UnsafeFolder where
-  show (UnsafeFolder path why) =
-    "The folder "
-      <> path
-      <> " of podman-test is not private to this user: "
-      <> why
-      <> ". Remove it, or choose another with PODMAN_TEST_DIR."
-
-instance Exception UnsafeFolder
-
--- | Make sure that a folder is the user's alone: make it, with its parents,
--- with no access for anyone else if it is not there; take away the access
--- of others if it is a folder of the user's that others may use; and throw
--- t'UnsafeFolder' if it is a link, not a folder, or a folder of another
--- user, none of which the user can trust.
-privateFolder :: FilePath -> IO ()
-privateFolder dir = do
-  createDirectoryIfMissing True (takeDirectory dir)
-  made <- try (createDirectory dir 0o700)
-  case made of
-    Left e | not (isAlreadyExistsError e) -> ioError e
-    _ -> return ()
-  st <- getSymbolicLinkStatus dir
-  me <- getEffectiveUserID
-  when (isSymbolicLink st) $ throwIO (UnsafeFolder dir "it is a symbolic link")
-  unless (isDirectory st) $ throwIO (UnsafeFolder dir "it is not a folder")
-  when (fileOwner st /= me) $
-    throwIO (UnsafeFolder dir ("it belongs to another user, of UID " <> show (fileOwner st)))
-  when (fileMode st .&. 0o077 /= 0) $ setFileMode dir 0o700
 
 -- | The folder of this run, made if it is not there, in the private base
 -- folder.

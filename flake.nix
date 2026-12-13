@@ -36,7 +36,18 @@
               # default of nixpkgs). The source is only what the build and
               # the tests read, so that a change of the README builds
               # nothing.
-              podman-test = final.callCabal2nix "podman-test" testSource c;
+              #
+              # The sandbox has no Podman, so the tests of pods are pending
+              # there (PODMAN_TEST_SKIP says so without asking Podman). The
+              # tests of plain processes run, with the Python that
+              # TEST_PROCESS_PYTHON names: naming it here makes it an input
+              # of the build.
+              podman-test = hl.overrideCabal (drv: {
+                preCheck = (drv.preCheck or "") + ''
+                  export PODMAN_TEST_SKIP=1
+                  export TEST_PROCESS_PYTHON=${pkgs.python3}/bin/python3
+                '';
+              }) (final.callCabal2nix "podman-test" testSource c);
             };
           librarySource = lib.fileset.toSource {
             root = ./.;

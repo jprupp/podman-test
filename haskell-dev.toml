@@ -1,8 +1,9 @@
 # What sets podman-test apart for haskell-dev, the development loop of
 # https://github.com/jprupp/tools: `haskell-dev build`, `test` and `docs`.
 
-# The builder of haskell-dev here: Stack. The tests start containers, which
-# need Podman, and the sandbox of a Nix build has none: there they are pending.
+# The builder of haskell-dev here: Stack. The tests of pods start containers,
+# which need Podman, and the sandbox of a Nix build has none: there they are
+# pending, and only the tests of plain processes run.
 builder = "stack"
 
 # The spec modules that take most of the time of the tests. Each of their
