@@ -20,7 +20,7 @@
   with `haskell-dev` in one session: each switch compiles everything again.
 - Each group at the top of `Test.PodmanSpec` is one thing with pods of its
   own, so that `haskell-dev` runs the groups in parallel processes: keep a
-  new test in a group of that kind. The tests take about 5 seconds.
+  new test in a group of that kind.
 - Run hpack (or any `stack build`) before `haskell-format` when a module is
   new: ormolu reads the extensions of a module from the cabal file, and
   rewrites the record dots of a module that it does not find there into
@@ -105,8 +105,7 @@ obvious, and no long chains of commands joined with `&&` or `;` on one line.
 Build the documentation with `haskell-dev docs` and make sure it has no
 warnings about broken markup. The command ends with a check of the comments,
 which reports nothing: keep it so. CI builds the documentation too, with
-`stack haddock` with the OS libraries. Format the
-code with `haskell-format` (ormolu, from jprupp/tools).
+`stack haddock` with the OS libraries. Format the code with `haskell-format` (ormolu, from jprupp/tools).
 
 List the lines of 120 columns or more with
 `git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`,

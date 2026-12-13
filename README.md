@@ -35,10 +35,9 @@ runs either way: see [Plain processes](#plain-processes) and
 - [A program run once](#a-program-run-once)
 - [With hspec](#with-hspec)
 - [Requirements and limits](#requirements-and-limits)
-- [Nix](#nix)
 - [Troubleshooting](#troubleshooting)
+- [Podman inside a `stack --nix` shell](#podman-inside-a-stack---nix-shell)
 - [Module overview](#module-overview)
-- [Building and testing](#building-and-testing)
 - [Development](#development)
 - [License](#license)
 
@@ -95,7 +94,17 @@ place of ports, and with no helper container left running to clean up.
 
 ## Installation
 
-Add it to the dependencies of your test suite:
+This README describes master. Hackage has only 0.1.0, whose API differs;
+until 0.3.x is released, pin the repository. In `stack.yaml`:
+
+```yaml
+extra-deps:
+  - git: https://github.com/jprupp/podman-test
+    commit: <a commit of master>
+```
+
+(for Cabal, a `source-repository-package` stanza with the same location).
+Then add it to the dependencies of your test suite:
 
 ```yaml
 tests:
@@ -224,12 +233,12 @@ The two ways with images need nothing but Podman, and know nothing of Nix.
 ### A program of a flake
 
 ```haskell
--- Valkey of the flake in test/flake, which must come from a binary cache
+-- Valkey of a flake of your own in ./nix, which must come from a binary cache
 valkey :: ContainerSpec
 valkey =
   ( container
       "valkey"
-      (Flake (flakeProgram "test/flake" "valkey" "bin/valkey-server") {builds = BuildsRefused})
+      (Flake (flakeProgram "./nix" "valkey" "bin/valkey-server") {builds = BuildsRefused})
   )
     { command = ["--port", "0", "--unixsocket", socketInside "valkey", "--unixsocketperm", "777"]
     , endpoints = [Native "valkey"]
@@ -485,7 +494,8 @@ aroundAll (withContainer redis) $
 - **Podman 4 or later, rootless, on Linux.** The user needs subordinate IDs
   (`/etc/subuid` and `/etc/subgid`), as every rootless Podman does.
 - **SELinux** is fine: the folder of sockets is mounted with the shared label.
-- **Nix builds** work: see [Nix](#nix).
+- **Nix builds** work; for Podman inside a `stack --nix` shell see
+  [Podman inside a `stack --nix` shell](#podman-inside-a-stack---nix-shell).
 - **Programs of flakes** need the network on their first run, to fetch the
   Nix image and the programs, and room for the volume of Nix: see
   [A program of a flake](#a-program-of-a-flake).
@@ -529,7 +539,9 @@ aroundAll (withContainer redis) $
   it printed follow. "local builds are disabled" means that no cache has the
   program and `builds` is `BuildsRefused`: add the cache to the flake's
   `nixConfig`, or allow building.
-- **What a run left**: `podman pod ps --filter label=podman-test.run`.
+- **What a run left**: `podman pod ps --filter label=podman-test.run`, and
+  `podman ps -a --filter label=podman-test.run` for the standalone containers
+  of fetches and tools.
 - **`WrongVersion`**: the program is not the build your tests expect. Under
   Nix, the flake's input changed; elsewhere, the variable names another file.
 - **`SomeSet`**: a shell sets some of the variables of the programs and not
@@ -537,7 +549,7 @@ aroundAll (withContainer redis) $
 - **`NoBackend`**: no variable is set and Podman cannot run. Run the tests
   under the flake (`nix build`, or `nix develop`), or set up Podman.
 
-## Nix
+## Podman inside a `stack --nix` shell
 
 `stack --nix` builds and tests in a pure Nix shell: it keeps the files of
 the machine, but leaves only packages of Nix on the `PATH`, so a test would
@@ -569,44 +581,6 @@ load the libraries of the shell. Nothing has to change in `stack.yaml`.
 | `Test.Tool` | a program run once on a folder of files: its exit code and outputs, either back end |
 | `Test.Address` | `Address`, where a test reaches a service, the same for both back ends |
 
-## Building and testing
-
-The package builds with Nix, Stack and Cabal. Its tests of pods start
-containers, so they run for real only where Podman is: in the development
-shell, with Stack or with Cabal on your machine. Its tests of plain processes
-and of the choice of a back end need no Podman, and run everywhere.
-
-In the sandbox of a Nix build, the flake sets `PODMAN_TEST_SKIP`, so the tests
-of pods are pending there without asking Podman, and `TEST_PROCESS_PYTHON`,
-the Python of nixpkgs that the tests of plain processes run, which makes it an
-input of the build. Elsewhere those tests take the first `python3` on the
-`PATH`, and are pending where there is none.
-
-**With Nix.**
-
-```sh
-nix build             # podman-test: builds the library and runs its tests
-nix flake check       # the same, as the flake's check
-nix develop           # a shell: GHC with every dependency, cabal-install, hpack
-nix develop -c cabal test      # build and test with Cabal in it, offline
-nix develop -c cabal haddock   # the Haddock pages
-```
-
-`nix build` builds the library and runs its test suite in Nix's sandbox
-(nixpkgs' default `doCheck`). There, the tests of plain processes run, and
-those of pods are pending: see above. To use the package from another flake,
-add `inputs.podman-test.url = "github:jprupp/podman-test";` and take
-`podman-test.packages.${system}.default`. `flake.nix` names the project's
-binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user
-it trusts, or with `--accept-flake-config`. Nix sees only the files that git
-knows: `git add -N` a new file before a build.
-
-**With Stack.** `stack build` and `stack test`, on the snapshot of
-`stack.yaml`.
-
-**With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the
-repository (generated from `package.yaml` by hpack).
-
 ## Development
 
 The loop between two commits is `haskell-dev`, from
@@ -624,6 +598,31 @@ Between releases that is the one pass of the tests to run. Stack, plain Cabal
 and `nix build` run the suite only before a release: `--stack` and `--cabal`
 on the command line select the first two. Do not mix the kinds of build in one
 folder: the flags differ, so each switch compiles everything again.
+
+The tests of pods start containers, so they run for real only where Podman is.
+The tests of plain processes and of the choice of a back end need no Podman,
+and run everywhere. In the sandbox of a Nix build, the flake sets
+`PODMAN_TEST_SKIP`, so the tests of pods are pending there without asking
+Podman, and `TEST_PROCESS_PYTHON`, the Python of nixpkgs that the tests of
+plain processes run, which makes it an input of the build. Elsewhere those
+tests take the first `python3` on the `PATH`, and are pending where there is
+none.
+
+The release builders, each in one line:
+
+```sh
+nix build             # builds the library and runs its tests in Nix's sandbox
+nix develop           # a shell: GHC with every dependency, cabal-install, hpack
+stack test            # on the snapshot of stack.yaml; cabal test works too
+```
+
+To use the package from another flake, add
+`inputs.podman-test.url = "github:jprupp/podman-test";` and take
+`podman-test.packages.${system}.default`. `flake.nix` names the project's
+binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user
+it trusts, or with `--accept-flake-config`. Nix sees only the files that git
+knows: `git add -N` a new file before a build. The `.cabal` file is in the
+repository, generated from `package.yaml` by hpack.
 
 CI builds and tests every change with Stack, against the libraries of Ubuntu,
 through the workflow that the Haskell packages of jprupp share. Format the code
