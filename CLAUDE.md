@@ -2,111 +2,74 @@
 
 ## Build and test
 
+`haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
+shared by the packages. It is not in this repository and must be on the `PATH`.
+Its settings here are in `haskell-dev.toml`; it builds with Cabal in the Nix
+development shell. Do not mix it with `stack` in one session: each switch
+compiles everything again.
+
 - Build: `haskell-dev build`
-- All tests: `haskell-dev test`. The tests of pods run against Podman and are
-  pending where `podmanUsable` says that it cannot run; the tests of plain
-  processes (`Test.ProcessSpec`, `Test.BackendSpec`, and the plain half of
-  `Test.ToolSpec`, which needs `cat`, `touch` and `sleep`) need only a
-  `python3`, and run in the sandbox of `nix build` too, which leaves the pods
-  pending
+- All tests: `haskell-dev test`. The tests of pods need Podman and are pending
+  where `podmanUsable` says it cannot run. The tests of plain processes
+  (`Test.ProcessSpec`, `Test.BackendSpec`, the plain half of `Test.ToolSpec`)
+  need only `python3` (and `cat`, `touch`, `sleep`), and run in the sandbox of
+  `nix build` too, which leaves the pods pending.
 - One group: `haskell-dev test --match "/Test.Podman/endpoints/"`
 - Documentation: `haskell-dev docs`
-- `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
-  shared with the other packages, and not a file of this repository. It must
-  be on the `PATH`. Its settings for this package are in `haskell-dev.toml`.
-- `haskell-dev` builds with Cabal in the Nix development shell (`builder =
-  "nix"`): one pass of `haskell-dev test` between releases. `stack build`,
-  `stack test` and `stack haddock` are the release build. Do not mix them
-  with `haskell-dev` in one session: each switch compiles everything again.
-- Each group at the top of `Test.PodmanSpec` is one thing with pods of its
-  own, so that `haskell-dev` runs the groups in parallel processes: keep a
-  new test in a group of that kind.
-- Run hpack (or any `stack build`) before `haskell-format` when a module is
-  new: ormolu reads the extensions of a module from the cabal file, and
-  rewrites the record dots of a module that it does not find there into
-  compositions.
+- Each group at the top of `Test.PodmanSpec` is one thing with pods of its own,
+  so that `haskell-dev` runs the groups in parallel processes. Put a new test
+  in a group of that kind.
 - A test leaves no pod behind: check with
   `podman pod ps --filter label=podman-test.run`.
+- Run hpack (or any `stack build`) before `haskell-format` when a module is
+  new: ormolu reads a module's extensions from the cabal file, and rewrites
+  record dots of a module it does not find there into compositions.
 
-## Keep the documentation up to date with every change
+## Documentation
 
-Every change to this repository must update all the documentation it affects,
-in the same commit or pull request. A change is not finished until its
-documentation is. Before you finish, check each of these and update what the
-change touches:
+Update the documentation a change affects in the same commit, and say so when a
+change needs none:
 
-- `README.md`: features, installation steps, examples, configuration,
-  tutorials, module overview and caveats. Code examples must still compile
-  against the new code, and version numbers in examples must name the current
-  release.
-- `CHANGELOG.md`: describe the change under the next version, in the
+- `README.md`: features, installation, examples (they must compile), module
+  overview, caveats.
+- `CHANGELOG.md`: under the next version, in
   [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
-- Haddock in `src`.
-- Module headers and declaration comments: add Haddock for every new
-  declaration, and fix comments that the change made wrong.
+- Haddock in `src`: every new declaration, and any comment the change made
+  wrong.
 
-If a change needs no documentation update, say so explicitly when you report
-the change, with the reason.
-
-## How to write documentation here
-
-Documentation explains the purpose and spirit of the code, not only its
-behaviour. For every module and every significant type or function, say what
-problem it solves and why it is designed the way it is, including the trade-offs
-and the alternatives it rejects. A reader should come away knowing when to use
-it and when not to. Keep to the structure the README already has, and put new
-material in the section where a reader would look for it.
+Explain the purpose of each module and significant declaration: what problem it
+solves, why it is designed so, which alternatives it rejects. A reader should
+know when to use it and when not. Put new material in the README section where
+a reader would look for it.
 
 ## Line length
 
-Every line of code must be shorter than 120 columns. This covers Haskell
-source, tests, `package.yaml` and cabal files, CI workflows, scripts, and the
-code examples in the documentation. Break long expressions, type signatures
-and import lists over several lines rather than letting them run on.
+Every line of code is shorter than 120 columns: Haskell, tests, `package.yaml`,
+cabal files, workflows, scripts and the examples in the documentation.
 
-- **Long strings:** split them over several lines in the least cluttered way
-  that works. Pick the form that leaves the fewest quotes, backslashes and
-  operators on the page:
-  - `unwords [...]` or `unlines [...]` for messages and prose, one piece per
-    line;
-  - string gaps for text that has to stay a single literal, with a backslash
-    at the end of one line and another at the start of the next:
-
-    ```haskell
-    msg =
-      "The first part of a long message, \
-      \and the rest of it."
-    ```
-
-  - `<>` only when neither of those reads better.
-- **Long constants:** split them too, even when they have no natural break,
-  such as hexadecimal test vectors, keys, hashes and base64 data. Cut them into
-  pieces of equal width so that they line up, and join them with string gaps
-  or `mconcat`.
-- **Exceptions:** sometimes a line cannot be split because of a limitation of
-  the language or of a tool, for example a generated file such as
-  `stack.yaml.lock`, a URL or other value that a tool reads only on one line,
-  or a format with no way to continue a line. Leave such lines long, but keep
-  them rare, and add a comment explaining why where the format allows one.
+- **Long strings:** `unwords [...]` or `unlines [...]` for messages, one piece
+  per line; string gaps for a literal that must stay one piece (a backslash at
+  the end of one line and at the start of the next); `<>` only when neither
+  reads better.
+- **Long constants** (hex vectors, keys, hashes, base64): cut into pieces of
+  equal width and join them with string gaps or `mconcat`.
+- **Exceptions:** lines that a tool reads only whole (generated files such as
+  `stack.yaml.lock`, URLs). Keep them rare, with a comment where the format
+  allows one.
 
 ## Embedded scripts
 
-Put multi-line scripts in their own files whenever possible, rather than
-embedding them in other files: for example, move a long `run:` block of a
-GitHub Actions workflow into a script under `scripts/` and call it from the
-workflow. A script in its own file can be read, linted and run on its own.
-
-When a script has to stay embedded, lay it out to be read: one command per
-line, indentation that shows its structure, a comment for any step that is not
-obvious, and no long chains of commands joined with `&&` or `;` on one line.
+Put multi-line scripts in their own files (for example under `scripts/`, called
+from a workflow), where they can be read, linted and run alone. A script that
+must stay embedded gets one command per line, indentation that shows its
+structure, and a comment for each step that is not obvious.
 
 ## Checks
 
-Build the documentation with `haskell-dev docs` and make sure it has no
-warnings about broken markup. The command ends with a check of the comments,
-which reports nothing: keep it so. CI builds the documentation too, with
-`stack haddock` with the OS libraries. Format the code with `haskell-format` (ormolu, from jprupp/tools).
-
-List the lines of 120 columns or more with
-`git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`,
-and fix every one that is code and is not one of the exceptions above.
+- `haskell-dev docs` must report nothing: no broken markup, no comment problem.
+  CI builds the documentation too, with `stack haddock` on the libraries of the
+  OS.
+- Format with `haskell-format` (ormolu, from jprupp/tools).
+- List long lines with
+  `git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`
+  and fix each one that is code and not an exception.
