@@ -39,12 +39,13 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, setFileMode)
 import System.Posix.Types (FileMode)
+import System.Process (readProcess)
 import Test.Hspec
 import Testbed.Container
 import Testbed.Container.Command (engineChoice, engineEnvironment, engineStatus, findProgram, machineFolders)
 import Testbed.Container.Flake (fetches, realise)
 import Testbed.Container.Image (ensureImage, imageReference)
-import Testbed.Container.Run (baseFolder, groupLabel, privateFolder, removeStaleRuns, runFolder, runLabel)
+import Testbed.Container.Run (baseFolder, groupLabel, privateFolder, removeStaleRuns, runFolder, runLabel, withLock)
 
 -- | Redis, pinned by its digest.
 redisImage :: Image
@@ -311,6 +312,13 @@ spec = do
       let script = "mkdir -p /x/theirs && chown 999:999 /x/theirs"
       void $ engine ["run", "--rm", "--volume", sandbox <> ":/x:z", "--entrypoint", "sh", ref, "-c", script]
       privateFolder (sandbox </> "theirs") `shouldThrow` \(UnsafeFolder _ why) -> "another user" `isInfixOf` why
+
+  describe "locks" $
+    it "gives no program started while a lock is held the file of the lock" $ do
+      -- ls lists the files it was started with: those of the lock folder
+      -- would show the name of the lock
+      started <- withLock "inherited-test" (readProcess "ls" ["-l", "/proc/self/fd"] "")
+      started `shouldNotContain` "inherited-test"
 
   describe "images" $ do
     it "names a built image by the hash of its recipe" $ do

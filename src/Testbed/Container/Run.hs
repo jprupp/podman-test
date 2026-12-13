@@ -80,8 +80,10 @@ import System.Directory
   )
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
-import System.IO (IOMode (..), hClose, openFile)
+import System.IO (Handle, hClose)
 import System.IO.Unsafe (unsafePerformIO)
+import System.Posix.Files (stdFileMode)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (..), defaultFileFlags, fdToHandle, openFd)
 import System.Posix.User (getEffectiveUserID)
 import Testbed.Container.Command (Engine (..), engine, whichEngine)
 import Testbed.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
@@ -227,6 +229,12 @@ removeStaleRuns = do
 -- The threads of one process take turns at it first, with a lock of the
 -- process: GHC does not let a process open one file for writing twice, so
 -- the second thread would fail to open the file instead of waiting.
+--
+-- The file is opened close-on-exec, in the same call. A program that another
+-- thread starts while the lock is held, such as the monitor of a container
+-- that the engine starts, would otherwise get the file too, and keep the
+-- lock for as long as it lives: every later wait for it, in every process,
+-- would last as long.
 withLock :: String -> IO a -> IO a
 withLock name act = do
   fresh <- newMVar ()
@@ -236,9 +244,16 @@ withLock name act = do
   withMVar turn $ \_ -> do
     dir <- (</> "locks") <$> privateBase
     createDirectoryIfMissing False dir
-    bracket (openFile (dir </> name) ReadWriteMode) hClose $ \h -> do
+    bracket (openCloseOnExec (dir </> name)) hClose $ \h -> do
       hLock h ExclusiveLock
       act
+
+-- | Open a file for reading and writing, made if it is missing, that no
+-- program this process starts gets.
+openCloseOnExec :: FilePath -> IO Handle
+openCloseOnExec path = do
+  fd <- openFd path ReadWrite defaultFileFlags {creat = Just stdFileMode, cloexec = True}
+  fdToHandle fd
 
 locks :: IORef (Map.Map String (MVar ()))
 locks = unsafePerformIO (newIORef Map.empty)
