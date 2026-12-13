@@ -1,16 +1,10 @@
 dist
 dist-*
-cabal-dev
 *.o
 *.hi
-*.chi
-*.chs.h
 *.dyn_o
 *.dyn_hi
 .hpc
-.hsenv
-.cabal-sandbox/
-cabal.sandbox.config
 *.prof
 *.aux
 *.hp
@@ -18,18 +12,12 @@ cabal.sandbox.config
 .stack-work/
 cabal.project.local
 cabal.project.local~
-.HTF/
 .ghc.environment.*
-TAGS
-.idea/
-.iml
-*.ps
-*.swp
-cabal.config
 
 # The work folder of the documentation (haskell-dev docs, of jprupp/tools)
 .stack-work-docs/
 
-# Links to the builds of haskell-dev (Nix, the default)
-.haskell-dev/
+.stack-work-release/
+
+# The link of nix build
 result

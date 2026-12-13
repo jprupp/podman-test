@@ -12,8 +12,8 @@ description:    Run the services that a test needs, such as a database or a node
                 tests has its own containers and its own folder of Unix sockets, so test
                 processes run in parallel without sharing ports. A service that listens
                 on a Unix socket is reached directly; TCP ports on the loopback interface
-                are there when a client needs them. Containers that a dead run left behind are removed
-                by the next one.
+                are there when a client needs them. Containers that a dead run left
+                behind are removed by the next one.
 category:       Testing
 stability:      experimental
 homepage:       https://github.com/jprupp/podman-test#readme

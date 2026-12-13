@@ -26,12 +26,7 @@
           hl = pkgs.haskell.lib.compose;
           # what nixpkgs lacks of stack.yaml, and the package itself
           overlay = final: prev:
-            let
-              hackage = pkg: ver: sha256: final.callHackageDirect { inherit pkg ver sha256; } { };
-              # a revision of Hackage: the hash of the revised .cabal
-              revised = revision: cabal: hl.overrideCabal { inherit revision; editedCabalFile = cabal; };
-              c = { };
-            in {
+            {
               # Nix runs the tests of the package in its build (doCheck, the
               # default of nixpkgs). The source is only what the build and
               # the tests read, so that a change of the README builds
@@ -47,7 +42,7 @@
                   export PODMAN_TEST_SKIP=1
                   export TEST_PROCESS_PYTHON=${pkgs.python3}/bin/python3
                 '';
-              }) (final.callCabal2nix "podman-test" testSource c);
+              }) (final.callCabal2nix "podman-test" testSource { });
             };
           librarySource = lib.fileset.toSource {
             root = ./.;
