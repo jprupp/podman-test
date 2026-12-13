@@ -60,6 +60,8 @@ module Testbed.Container.Run
     -- * Clean-up
     removeStale,
     removeStaleRuns,
+    removeContainer,
+    withNamedContainer,
 
     -- * Locks
     withLock,
@@ -67,7 +69,7 @@ module Testbed.Container.Run
 where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (SomeException, bracket, catch, try)
+import Control.Exception (SomeException, bracket, catch, finally, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Map.Strict qualified as Map
@@ -85,7 +87,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Files (stdFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), defaultFileFlags, fdToHandle, openFd)
 import System.Posix.User (getEffectiveUserID)
-import Testbed.Container.Command (Engine (..), engine, whichEngine)
+import Testbed.Container.Command (Engine (..), engine, engineWithin, whichEngine)
 import Testbed.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
 
 -- | The label that every group and container of a run carries, with the name
@@ -164,13 +166,16 @@ removeStale = do
 -- still runs.
 --
 -- It removes those of podman-test, the old name of the library, too: pods
--- with its label, and the folders under its default folder. Under Docker,
--- which has no pods, it removes the containers of the runs instead.
+-- with its label, and the folders under its default folder. Under both
+-- engines it removes the containers of the runs that are not in a group, as
+-- those of tools and fetches: Docker has no pods, and under Podman a
+-- container that was run alone is in none.
 removeStaleRuns :: IO ()
 removeStaleRuns = do
   whichEngine >>= \case
     Podman -> forM_ [runLabel, legacyLabel] removePods
-    Docker -> removeContainers
+    Docker -> return ()
+  removeContainers
   privateBase >>= removeFolders
   -- the folder of podman-test, where it is the user's alone
   old <- defaultFolder legacyName
@@ -211,7 +216,7 @@ removeStaleRuns = do
         case label of
           Right name | not (null name) -> do
             going <- alive name
-            unless going . void $ try @SomeException (engine ["rm", "--force", c])
+            unless going $ removeContainer c
           _ -> return ()
     removeFolders base = do
       exists <- doesDirectoryExist base
@@ -220,6 +225,25 @@ removeStaleRuns = do
         forM_ [n | n <- names, n /= "locks"] $ \name -> do
           going <- alive name
           unless going . void $ try @SomeException (removeDirectoryRecursive (base </> name))
+
+-- | Remove a container by its name, running or not, at once. A container
+-- that is not there, or that cannot be removed, is not an error: this is
+-- for clean-up, and the next run removes what is left ('removeStaleRuns').
+removeContainer :: String -> IO ()
+removeContainer name = void . try @SomeException $ do
+  e <- whichEngine
+  -- Docker's rm has no --time: it kills at once
+  let stop = case e of
+        Podman -> ["--time", "0"]
+        Docker -> []
+  engineWithin 60 (["rm", "--force"] <> stop <> [name])
+
+-- | Run an action that starts a container of this name, with @run --rm@,
+-- and remove the container however the action ends: when it times out or
+-- throws, only the client of the engine is killed, and the container would
+-- keep running.
+withNamedContainer :: String -> IO a -> IO a
+withNamedContainer name act = act `finally` removeContainer name
 
 -- | Run an action while holding the lock of this name, which every run of
 -- the machine shares: for what two runs must not do at once, such as

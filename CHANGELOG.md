@@ -30,6 +30,13 @@ and this project adheres to the
   Docker does not have.
 
 ### Fixed
+- The containers of tools and of fetches (`run --rm --name tb-RUN-N-tool` or
+  `-fetch`) are removed whenever the call ends, in time or not, with an error or
+  cancelled. A tool that timed out left its container running (a fetch, up to
+  an hour, holding the lock of the machine), because only the client of the
+  engine was killed. Under Podman the clean-up of dead runs swept only pods, so
+  such a container was never removed; it removes the containers of dead runs
+  that are in no group, as it did under Docker.
 - `outgoing = True` gives a group with only sockets a network; it had none.
 - A program started while a lock of the machine is held no longer gets the file
   of the lock. The monitor of a container that another thread started during a

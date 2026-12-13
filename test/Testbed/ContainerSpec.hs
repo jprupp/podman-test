@@ -255,7 +255,7 @@ spec = do
         FetchFailed _ err -> "local builds are disabled" `isInfixOf` err
         _ -> False
 
-  describe "stale runs" $
+  describe "stale runs" $ do
     engineIt "removes the groups and folders of runs that died, and nothing of one that runs" $ do
       let dead = "999999999-1"
           stale = "tb-" <> dead <> "-1-stale"
@@ -276,6 +276,16 @@ spec = do
       groupExists stale `shouldReturn` False
       doesPathExist (base </> dead) `shouldReturn` False
       doesDirectoryExist mine `shouldReturn` True
+
+    engineIt "removes the container of a dead run that is in no group, as a tool leaves" $ do
+      let dead = "999999999-2"
+          lone = "tb-" <> dead <> "-1-tool"
+      ref <- ensureImage redisImage
+      void $ engineStatus 60 ["rm", "--force", lone]
+      void $ engine ["create", "--name", lone, "--label", runLabel <> "=" <> dead, ref]
+      removeStaleRuns
+      (code, _, _) <- engineStatus 60 ["container", "inspect", lone]
+      code `shouldSatisfy` (/= ExitSuccess)
 
   describe "private folders" $ do
     it "makes a missing folder for the user alone, and closes one of the user's to others" $ do

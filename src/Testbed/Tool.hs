@@ -52,9 +52,9 @@
 --   and no network. Programs that need more belong in a group.
 -- * The path of the folder must not hold a colon or a comma, which
 --   the engine's @--volume@ cannot carry.
--- * Under Podman, a container of a run that is killed is not removed by the
---   next run, as groups are: it ends with its program. Under Docker the next
---   run removes it.
+-- * A container is removed when the tool ends, ends in time or not, or when
+--   the test is cancelled. Of a run that is killed, the next run removes it
+--   ('Testbed.Container.Run.removeStaleRuns').
 module Testbed.Tool
   ( -- * Tools
     Tool (..),
@@ -76,7 +76,7 @@ import Testbed (Runner (..), RunnerError (..))
 import Testbed.Container.Command (engineStatus, userOptions)
 import Testbed.Container.Flake (nixVolume, realise)
 import Testbed.Container.Image (FlakeProgram (..), Image (..), ensureImage, flakeBase)
-import Testbed.Container.Run (nextNumber, runLabel, runName)
+import Testbed.Container.Run (nextNumber, runLabel, runName, withNamedContainer)
 
 -- | A program to run once, in both of its forms.
 data Tool = Tool
@@ -154,7 +154,7 @@ runTool runner t args folder = do
           n <- nextNumber
           user <- userOptions
           let name = "tb-" <> runName <> "-" <> show n <> "-tool"
-          engineStatus t.within $
+          withNamedContainer name . engineStatus t.within $
             [ "run",
               "--rm",
               "--name",

@@ -14,7 +14,7 @@
 module Testbed.ToolSpec (spec) where
 
 import Control.Exception (bracket)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isSuffixOf)
 import Data.Map.Strict qualified as Map
 import System.Directory (createDirectory, doesFileExist, findExecutable, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
@@ -22,9 +22,9 @@ import System.FilePath ((</>))
 import Test.Hspec
 import Testbed (Runner (..), RunnerError (..))
 import Testbed.Container (engineUsable)
-import Testbed.Container.Command (EngineError (..))
+import Testbed.Container.Command (EngineError (..), engine)
 import Testbed.Container.Image (Builds (..), FlakeProgram (..), flakeProgram)
-import Testbed.Container.Run (nextNumber, runFolder)
+import Testbed.Container.Run (nextNumber, runFolder, runLabel, runName)
 import Testbed.Tool
 
 -- | A tool of coreutils, in its variable and in the flake of the tests,
@@ -116,3 +116,13 @@ spec = do
             runTool Containers ((coreutil "sleep") {within = 1}) ["2"] dir `shouldThrow` \case
               EngineTimedOut _ _ 1 -> True
               _ -> False
+
+        it "leaves no container behind when a tool does not end in time" $
+          withInput $ \dir -> do
+            -- the tool would run for a minute, if it were not removed
+            runTool Containers ((coreutil "sleep") {within = 1}) ["60"] dir `shouldThrow` \case
+              EngineTimedOut {} -> True
+              _ -> False
+            left <-
+              engine ["ps", "--all", "--filter", "label=" <> runLabel <> "=" <> runName, "--format", "{{.Names}}"]
+            filter ("-tool" `isSuffixOf`) (lines left) `shouldBe` []

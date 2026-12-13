@@ -99,7 +99,7 @@ import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import Testbed.Container.Command (engineStatus)
 import Testbed.Container.Image (Builds (..), FlakeProgram (..), Image (..), ensureImage, flakeBase)
-import Testbed.Container.Run (nextNumber, runLabel, runName, withLock)
+import Testbed.Container.Run (nextNumber, runLabel, runName, withLock, withNamedContainer)
 
 -- | The image in which Nix fetches programs: the official image of Nix
 -- 2.36.0, pinned by the digest of its list of platforms.
@@ -194,16 +194,19 @@ fetch p = do
           <> mount
           <> [nixImage]
           <> nixBuild p (ref <> "#" <> p.attribute)
-  (code, out, err) <- engineStatus 3600 args
+  (code, out, err) <- withNamedContainer name (engineStatus 3600 args)
   case code of
     ExitFailure _ -> throwIO (FetchFailed p (unlines (lastLines 15 err)))
     ExitSuccess -> do
       let outs = lines out
           candidates = [o </> p.program | o <- outs]
       -- ls prints the ones that exist, and complains of the others
+      m <- nextNumber
+      let lister = "tb-" <> runName <> "-" <> show m <> "-fetch"
       (_, found, _) <-
-        engineStatus 120 $
-          ["run", "--rm", "--network", "none", "--volume", nixVolume <> ":/nix:ro", flakeBase, "ls", "-1d"]
+        withNamedContainer lister . engineStatus 120 $
+          ["run", "--rm", "--name", lister, "--label", runLabel <> "=" <> runName]
+            <> ["--network", "none", "--volume", nixVolume <> ":/nix:ro", flakeBase, "ls", "-1d"]
             <> candidates
       case filter (`elem` candidates) (lines found) of
         path : _ -> return path
