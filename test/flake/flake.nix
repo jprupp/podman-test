@@ -15,6 +15,8 @@
       packages = perSystem (pkgs: {
         # in the cache of nixpkgs: fetched, never built
         socat = pkgs.socat;
+        # in the cache of nixpkgs too: the tools of the tests of Test.Tool
+        coreutils = pkgs.coreutils;
         # in no cache: built in the container, as building is allowed
         uncached = pkgs.writeShellScriptBin "podman-test-uncached" ''
           echo "built here"

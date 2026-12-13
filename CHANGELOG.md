@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
+## [0.3.1] - Unreleased
+
+### Added
+- `Test.Tool`: a program run once, with arguments and a folder of input files,
+  giving its exit code, standard output and standard error (`runTool`). It is
+  chosen like `Test.Backend.withService`: with the variable of the `Tool`
+  set, a plain process from that absolute path, run in the folder; with none
+  set, the program of a flake, fetched by `Test.Podman.Flake.realise`
+  (building allowed unless the program says otherwise) and run with
+  `podman run --rm` on `flakeBase`, the volume of Nix read-only on `/nix`, no
+  network, and the folder read-only on the same path inside, which is also
+  its working folder. The program of the flake is an `IO` action, run only
+  for `Containers`, so a plain-process test in a sandbox that lacks the
+  files of the flake never runs it. Nothing in it is specific to a language or a program.
+  A test that needs a validator or a converter written in another language
+  runs it either way, and fails when it is not there, instead of skipping.
+- Tests of `runTool` with `cat` and `touch` of coreutils, in both back ends;
+  `test/flake` has coreutils for them.
+
 ## [0.3.0] - Unreleased
 
 ### Added
@@ -133,6 +152,7 @@ and this project adheres to the
 - The last lines of the log of every container on the standard error when a
   pod is not ready or the action fails.
 
-[0.3.0]: https://github.com/jprupp/podman-test/compare/0096509...HEAD
+[0.3.1]: https://github.com/jprupp/podman-test/compare/abce7fb...HEAD
+[0.3.0]: https://github.com/jprupp/podman-test/compare/0096509...abce7fb
 [0.2.0]: https://github.com/jprupp/podman-test/compare/v0.1.0...0096509
 [0.1.0]: https://github.com/jprupp/podman-test/releases/tag/v0.1.0

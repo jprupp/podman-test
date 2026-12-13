@@ -1,5 +1,5 @@
 name: podman-test
-version: 0.3.0
+version: 0.3.1
 synopsis: Podman containers for tests, in parallel, reached through Unix sockets
 description: |
   Run the services that a test needs, such as a database or a node, in
@@ -59,6 +59,7 @@ library:
     - Test.Podman.Run
     - Test.Process
     - Test.Process.Run
+    - Test.Tool
   dependencies:
     - async >= 2.2 && < 2.3
     - bytestring >= 0.11 && < 0.13

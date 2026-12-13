@@ -32,6 +32,7 @@ runs either way: see [Plain processes](#plain-processes) and
 - [Parallel runs and clean-up](#parallel-runs-and-clean-up)
 - [Plain processes](#plain-processes)
 - [Choosing the back end](#choosing-the-back-end)
+- [A program run once](#a-program-run-once)
 - [With hspec](#with-hspec)
 - [Requirements and limits](#requirements-and-limits)
 - [Nix](#nix)
@@ -417,6 +418,44 @@ that needs more of its back end, such as a restart, matches on the `Backend`
 and calls that back end itself. The names of the variables are yours: the
 library knows nothing about the programs of a package.
 
+## A program run once
+
+A service runs for as long as an action. A tool runs and ends: a validator, a
+linter, a converter that a test calls on a file and whose verdict it reads.
+`Test.Tool` runs one the way `withService` runs a service, from the `Backend`
+that `chooseBackend` chose, so that the test needs neither a program on the
+`PATH` nor a skip when it is missing.
+
+```haskell
+import Test.Backend
+import Test.Podman (flakeProgram)
+import Test.Tool
+
+validator :: Tool
+validator =
+  tool "MYAPP_TEST_VALIDATOR" $
+    pure (flakeProgram "nix" "packages.x86_64-linux.validator" "bin/validate")
+
+spec :: Spec
+spec = do
+  backend <- runIO (chooseBackend ["MYAPP_TEST_VALIDATOR"])
+  it "validates the file" $
+    withSystemTempDirectory "validate" $ \dir -> do
+      writeFile (dir </> "input.json") "{}"
+      runTool backend validator [dir </> "input.json"] dir `shouldReturn` (ExitSuccess, "", "")
+```
+
+| The back end | How the program runs |
+| --- | --- |
+| plain processes | the absolute path in the variable, as a process in the folder |
+| Podman | the program of the flake, fetched once, with `podman run --rm` on the small base image: the volume of Nix read-only on `/nix`, no network, and the folder read-only at the same path inside, which is also the working folder |
+
+The folder is at the same path in both, so the arguments that name its files
+mean the same. It is read-only in a container: a tool puts its answer on its
+standard output. A tool that fails is an answer: read its exit code. A tool
+that does not end in `within` seconds (ten minutes unless you change the
+field) throws `ToolTimedOut`, or `PodmanTimedOut` in a container.
+
 ## With hspec
 
 `podmanUsable` says whether Podman can run here, and why not, so that a machine
@@ -527,6 +566,7 @@ Podman a run uses.
 | `Test.Process` | programs run as plain processes, for the sandbox of a Nix build |
 | `Test.Process.Run` | what both back ends know of a run: its name, whether a run is going, private folders |
 | `Test.Backend` | the choice between plain processes and pods, from the variables of the programs |
+| `Test.Tool` | a program run once on a folder of files: its exit code and outputs, either back end |
 | `Test.Address` | `Address`, where a test reaches a service, the same for both back ends |
 
 ## Building and testing

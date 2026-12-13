@@ -5,8 +5,10 @@
 - Build: `haskell-dev build`
 - All tests: `haskell-dev test`. The tests of pods run against Podman and are
   pending where `podmanUsable` says that it cannot run; the tests of plain
-  processes (`Test.ProcessSpec`, `Test.BackendSpec`) need only a `python3`,
-  and run in the sandbox of `nix build` too, which leaves the pods pending
+  processes (`Test.ProcessSpec`, `Test.BackendSpec`, and the plain half of
+  `Test.ToolSpec`, which needs `cat`, `touch` and `sleep`) need only a
+  `python3`, and run in the sandbox of `nix build` too, which leaves the pods
+  pending
 - One group: `haskell-dev test --match "/Test.Podman/endpoints/"`
 - Documentation: `haskell-dev docs`
 - `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
