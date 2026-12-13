@@ -8,82 +8,73 @@ and this project adheres to the
 
 ## [0.3.1] - Unreleased
 
+### Added
+- `Test.Tool`: a program run once, with arguments and a folder of input files,
+  giving its exit code, standard output and standard error (`runTool`). It runs
+  on the back end that `Test.Backend` chose: with the variable of the `Tool`
+  set, as a plain process from that absolute path, in the folder; with none
+  set, as the program of a flake, fetched by `Test.Podman.Flake.realise` and
+  run with `podman run --rm` on `flakeBase`, with the volume of Nix read-only
+  on `/nix`, no network, and the folder read-only at the same path inside,
+  which is also the working folder. The flake program is an `IO` action, run
+  only for `Containers`. Nothing in it is specific to a language or a program.
+- Tests of `runTool` with `cat` and `touch` of coreutils, in both back ends;
+  `test/flake` has coreutils for them.
+
 ### Removed
 - `programOutput` and `endpointName` are no longer exported (nothing outside
   the package used them).
-
-### Added
-- `Test.Tool`: a program run once, with arguments and a folder of input files,
-  giving its exit code, standard output and standard error (`runTool`). It is
-  chosen like `Test.Backend.withService`: with the variable of the `Tool`
-  set, a plain process from that absolute path, run in the folder; with none
-  set, the program of a flake, fetched by `Test.Podman.Flake.realise`
-  (building allowed unless the program says otherwise) and run with
-  `podman run --rm` on `flakeBase`, the volume of Nix read-only on `/nix`, no
-  network, and the folder read-only on the same path inside, which is also
-  its working folder. The program of the flake is an `IO` action, run only
-  for `Containers`, so a plain-process test in a sandbox that lacks the
-  files of the flake never runs it. Nothing in it is specific to a language
-  or a program. A test that needs a validator or a converter written in
-  another language runs it either way, and fails when it is not there,
-  instead of skipping.
-- Tests of `runTool` with `cat` and `touch` of coreutils, in both back ends;
-  `test/flake` has coreutils for them.
 
 ## [0.3.0] - Unreleased
 
 ### Added
 - `Test.Process`, a second back end: a program run as a plain process for as
   long as an action, for the sandbox of a Nix build, which has no Podman. The
-  program is named by its absolute path, never looked up on the `PATH`, and
-  asked its version first (`AskVersion`, or an explicit `NoVersionCheck`). It
-  runs in a folder of its own, open to the user alone, listens on a socket
-  there or on a random port of the loopback interface (started again on
-  another port, five times at most, when the port was taken), gets its secrets
-  in variables or in files of its folder open to the user alone, never on its
-  command line, and is ready by a line of its output, a connection or a probe,
-  with no sleeps in `Test.Process`. It is stopped with its process group
-  however the action ends, and the next run kills what a crashed run left behind, checking the
-  start time of each process first. Linux only. The module imports nothing
-  about Podman.
-- `Test.Backend`, the choice between the two back ends from environment
+  program is named by its absolute path and asked its version first
+  (`AskVersion`, or an explicit `NoVersionCheck`). It runs in a folder of its
+  own, open to the user alone; listens on a socket there or on a random port of
+  the loopback interface (started again on another port, five times at most,
+  when the port was taken); gets its secrets in variables or in files of its
+  folder, never on its command line; and is ready by a line of its output, a
+  connection or a probe, with no sleeps. Its process group is stopped however
+  the action ends, and the next run kills what a crashed run left behind,
+  checking the start time of each process first. Linux only. The module
+  imports nothing about Podman.
+- `Test.Backend`: the choice between the two back ends from environment
   variables that the caller names, one for each program, holding its path in
-  the Nix store: all set gives plain processes, none set gives Podman, some
-  set is an error, and none set without Podman is an error too, never a skip.
+  the Nix store. All set gives plain processes, none set gives Podman, some set
+  is an error, and none set without Podman is an error too, never a skip.
   `withService` runs one program either way and gives its address.
-- `Test.Address`, which now holds `Address`, `sockAddr` and `connectTo`, for
-  both back ends. `Test.Podman` exports them as before.
-- `Test.Process.Run`, the name of a run, the test of whether a run is going
-  and `privateFolder`, shared by both back ends. `Test.Podman.Run` exports
-  them as before.
-- The README says that a port of the loopback interface is open to every user
-  of the machine, so a service without authentication of its own has no
-  protection there.
-- A third way to say what a container runs, and the recommended one: a
-  program of a Nix flake, `Flake (flakeProgram FLAKE ATTRIBUTE PROGRAM)`, with
+- `Test.Address` holds `Address`, `sockAddr` and `connectTo`, for both back
+  ends; `Test.Podman` still exports them.
+- `Test.Process.Run` holds the name of a run, the test of whether a run is going
+  and `privateFolder`, shared by both back ends; `Test.Podman.Run` still
+  exports them.
+- A third way to say what a container runs, and the recommended one: a program
+  of a Nix flake, `Flake (flakeProgram FLAKE ATTRIBUTE PROGRAM)`, with
   `FlakeProgram`, `Builds` and `FlakeError`, and the module
   `Test.Podman.Flake`. A container of the official Nix image, pinned by its
   digest, fetches the program once per process into the named volume
   `podman-test-nix-…`, under a lock of the machine; every container of the
   program then runs it from the volume, mounted read-only, on BusyBox, pinned
-  by its digest, with no Nix step. The machine needs Podman and no Nix, and
-  runs the binary that `nix build` of the flake gives.
-- The build switch of a flake program: `BuildsAllowed`, the default, lets Nix
-  compile what no cache has; `BuildsRefused` makes a missing cache entry fail
-  at once with `FetchFailed` and Nix's "local builds are disabled".
-- The binary caches of a flake program are those of the flake's own
-  `nixConfig`, with the cache of nixpkgs by default.
-- Tests of flake programs against the flake in `test/flake`: fetch and start,
-  two pods at once on one fetch, a build allowed, a build refused, and an
-  entry point refused. They need the network on their first run.
+  by its digest, with no Nix step. The machine needs Podman and no Nix.
+- `BuildsAllowed` (the default) lets Nix compile what no cache has;
+  `BuildsRefused` makes a missing cache entry fail at once with `FetchFailed`.
+  The binary caches are those of the flake's own `nixConfig`, plus the cache of
+  nixpkgs.
+- Tests of flake programs against the flake in `test/flake`. They need the
+  network on their first run.
+- The README says that a port of the loopback interface is open to every user
+  of the machine, so a service without authentication of its own has no
+  protection there.
 
 ### Changed
 - The message of `UnsafeFolder` names both variables that choose another
   folder, `PODMAN_TEST_DIR` and `TEST_PROCESS_DIR`.
 - The Nix build runs the tests of plain processes and of the choice of a back
-  end, with the Python of nixpkgs (`TEST_PROCESS_PYTHON`), and leaves the
-  tests of pods pending (`PODMAN_TEST_SKIP`).
-- `Image` has a third constructor, `Flake`. A `case` on an `Image` that names
+  end, with the Python of nixpkgs (`TEST_PROCESS_PYTHON`), and leaves the tests
+  of pods pending (`PODMAN_TEST_SKIP`).
+- `Image` has a third constructor, `Flake`: a `case` on an `Image` that names
   only `Registry` and `Built` needs a third branch.
 - `withPod` refuses, with `BadSpec`, a container of a flake program that sets
   `entrypoint`: the program is the entry point, and `command` its arguments.
@@ -92,29 +83,21 @@ and this project adheres to the
 
 ### Removed
 - Breaking: the `Bridged` endpoint, `bridgeImage` and the container of socat.
-  A pod now runs the containers of its spec and nothing else, and pulls no
-  image but its own. A service that only listens on TCP uses a `Published`
-  endpoint.
+  A pod now runs the containers of its spec and nothing else. A service that
+  only listens on TCP uses a `Published` endpoint.
 
 ### Changed
 - Breaking: `Accepts` is for `Native` endpoints only. Podman publishes a port
-  with a forwarder that accepts a connection from the host at once, before
-  the service listens, and then resets it, so a connection from the host
-  proves nothing. `withPod` refuses a spec that waits with `Accepts` for a
-  `Published` endpoint, with a `BadSpec` that says to use `LogLine`,
-  `Succeeds` or `Probe`. The default of `pod` is still `Accepts` for every
-  endpoint, so a pod with a `Published` endpoint and no readiness of its own
-  is refused with that error too.
-- containers 0.8 is allowed: the upper bound is now `< 0.9`. The library
-  uses `Data.Map.Strict` alone, and builds with containers 0.8.1 as it is.
-  The bound matters for Stackage, where a snapshot takes the containers
-  that its GHC ships: a snapshot whose GHC ships containers 0.8 would have
-  dropped the package, and with it the packages whose tests depend on it.
-- The test of pods that run at once starts three pods, not eight: two are
-  enough to meet on a name or a socket, and a third starts between two
-  others. The other five only loaded the machine. The test of a pod reached
-  on its own socket, and removed with its folder after, is that test too:
-  each of the three pods is checked so, one pod fewer for the suite.
+  with a forwarder that accepts a connection from the host at once, before the
+  service listens, so a connection proves nothing. `withPod` refuses a spec that
+  waits with `Accepts` for a `Published` endpoint, with a `BadSpec` that says to
+  use `LogLine`, `Succeeds` or `Probe`. The default of `pod` is still `Accepts`
+  for every endpoint, so a pod with a `Published` endpoint and no readiness of
+  its own is refused too.
+- containers 0.8 is allowed: the upper bound is now `< 0.9`, so that a Stackage
+  snapshot whose GHC ships containers 0.8 keeps the package.
+- The test of pods that run at once starts three pods, not eight; each is
+  checked on its own socket and removed with its folder.
 
 ## [0.1.0] - 2026-11-25
 
