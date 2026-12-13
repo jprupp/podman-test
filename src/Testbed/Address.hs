@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Address
+-- Module      : Testbed.Address
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -7,14 +7,14 @@
 -- Portability : POSIX
 --
 -- Where a test reaches a service: a Unix socket or a port of the loopback
--- interface. Both back ends of the library give their services this one
+-- interface. Both runners of the library give their services this one
 -- type, so that a test that only needs to connect does not know, or care,
 -- whether a container or a plain process stands behind the address
--- ("Test.Podman", "Test.Process", "Test.Backend").
+-- ("Testbed.Container", "Testbed.Process", "Testbed").
 --
 -- It is a module of its own, with nothing about Podman in it, so that the
--- plain-process back end can use it without depending on Podman.
-module Test.Address
+-- plain-process runner can use it without depending on Podman.
+module Testbed.Address
   ( Address (..),
     sockAddr,
     connectTo,

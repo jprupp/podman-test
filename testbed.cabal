@@ -4,20 +4,20 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 
-name:           podman-test
-version:        0.3.1
-synopsis:       Podman containers for tests, in parallel, reached through Unix sockets
-description:    Run the services that a test needs, such as a database or a node, in
-                rootless Podman containers, from any test framework. Every run of the
-                tests has its own containers and its own folder of Unix sockets, so test
-                processes run in parallel without sharing ports. A service that listens
-                on a Unix socket is reached directly; TCP ports on the loopback interface
-                are there when a client needs them. Containers that a dead run left
-                behind are removed by the next one.
+name:           testbed
+version:        0.1.0
+synopsis:       External programs for tests, as plain processes or in containers, reached through Unix sockets
+description:    Run the external programs that a test needs, such as a database or a
+                node, for as long as the test does, from any test framework: as plain
+                processes from their paths in the Nix store, or in rootless containers,
+                whose engine is Podman for now. Every run of the tests has its own
+                folder of Unix sockets, so test processes run in parallel without
+                sharing ports; TCP ports on the loopback interface are there when a
+                client needs them. What a dead run left behind is removed by the next.
 category:       Testing
 stability:      experimental
-homepage:       https://github.com/jprupp/podman-test#readme
-bug-reports:    https://github.com/jprupp/podman-test/issues
+homepage:       https://github.com/jprupp/testbed#readme
+bug-reports:    https://github.com/jprupp/testbed/issues
 author:         JP Rupp
 maintainer:     jprupp@protonmail.ch
 copyright:      (c) 2026 JP Rupp
@@ -32,22 +32,22 @@ extra-source-files:
 
 source-repository head
   type: git
-  location: https://github.com/jprupp/podman-test
+  location: https://github.com/jprupp/testbed
 
 library
   exposed-modules:
-      Test.Address
-      Test.Backend
-      Test.Podman
-      Test.Podman.Command
-      Test.Podman.Flake
-      Test.Podman.Image
-      Test.Podman.Run
-      Test.Process
-      Test.Process.Run
-      Test.Tool
+      Testbed.Address
+      Testbed
+      Testbed.Container
+      Testbed.Container.Command
+      Testbed.Container.Flake
+      Testbed.Container.Image
+      Testbed.Container.Run
+      Testbed.Process
+      Testbed.Process.Run
+      Testbed.Tool
   other-modules:
-      Paths_podman_test
+      Paths_testbed
   hs-source-dirs:
       src
   default-extensions:
@@ -74,11 +74,11 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
-      Test.BackendSpec
-      Test.PodmanSpec
-      Test.ProcessSpec
-      Test.ToolSpec
-      Paths_podman_test
+      Testbed.ContainerSpec
+      Testbed.ProcessSpec
+      Testbed.ToolSpec
+      TestbedSpec
+      Paths_testbed
   hs-source-dirs:
       test
   default-extensions:
@@ -98,7 +98,7 @@ test-suite spec
     , filepath
     , hspec >=2.10
     , network
-    , podman-test
     , process
+    , testbed
     , unix
   default-language: GHC2021

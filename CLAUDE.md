@@ -9,18 +9,18 @@ development shell. Do not mix it with `stack` in one session: each switch
 compiles everything again.
 
 - Build: `haskell-dev build`
-- All tests: `haskell-dev test`. The tests of pods need Podman and are pending
-  where `podmanUsable` says it cannot run. The tests of plain processes
-  (`Test.ProcessSpec`, `Test.BackendSpec`, the plain half of `Test.ToolSpec`)
+- All tests: `haskell-dev test`. The tests of groups need Podman and are pending
+  where `engineUsable` says it cannot run. The tests of plain processes
+  (`Testbed.ProcessSpec`, `TestbedSpec`, the plain half of `Testbed.ToolSpec`)
   need only `python3` (and `cat`, `touch`, `sleep`), and run in the sandbox of
-  `nix build` too, which leaves the pods pending.
-- One group: `haskell-dev test --match "/Test.Podman/endpoints/"`
+  `nix build` too, which leaves the groups pending.
+- One group: `haskell-dev test --match "/Testbed.Container/endpoints/"`
 - Documentation: `haskell-dev docs`
-- Each group at the top of `Test.PodmanSpec` is one thing with pods of its own,
+- Each group at the top of `Testbed.ContainerSpec` is one thing with groups of its own,
   so that `haskell-dev` runs the groups in parallel processes. Put a new test
   in a group of that kind.
-- A test leaves no pod behind: check with
-  `podman pod ps --filter label=podman-test.run`.
+- A test leaves no group behind: check with
+  `podman pod ps --filter label=testbed.run`.
 - Run hpack (or any `stack build`) before `haskell-format` when a module is
   new: ormolu reads a module's extensions from the cabal file, and rewrites
   record dots of a module it does not find there into compositions.

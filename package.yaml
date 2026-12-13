@@ -1,21 +1,21 @@
-name: podman-test
-version: 0.3.1
-synopsis: Podman containers for tests, in parallel, reached through Unix sockets
+name: testbed
+version: 0.1.0
+synopsis: External programs for tests, as plain processes or in containers, reached through Unix sockets
 description: |
-  Run the services that a test needs, such as a database or a node, in
-  rootless Podman containers, from any test framework. Every run of the
-  tests has its own containers and its own folder of Unix sockets, so test
-  processes run in parallel without sharing ports. A service that listens
-  on a Unix socket is reached directly; TCP ports on the loopback interface
-  are there when a client needs them. Containers that a dead run left
-  behind are removed by the next one.
+  Run the external programs that a test needs, such as a database or a
+  node, for as long as the test does, from any test framework: as plain
+  processes from their paths in the Nix store, or in rootless containers,
+  whose engine is Podman for now. Every run of the tests has its own
+  folder of Unix sockets, so test processes run in parallel without
+  sharing ports; TCP ports on the loopback interface are there when a
+  client needs them. What a dead run left behind is removed by the next.
 category: Testing
 author: JP Rupp
 maintainer: jprupp@protonmail.ch
 copyright: (c) 2026 JP Rupp
 license: MIT
 license-file: LICENSE
-github: jprupp/podman-test
+github: jprupp/testbed
 stability: experimental
 extra-source-files:
   - README.md
@@ -47,16 +47,16 @@ dependencies:
 library:
   source-dirs: src
   exposed-modules:
-    - Test.Address
-    - Test.Backend
-    - Test.Podman
-    - Test.Podman.Command
-    - Test.Podman.Flake
-    - Test.Podman.Image
-    - Test.Podman.Run
-    - Test.Process
-    - Test.Process.Run
-    - Test.Tool
+    - Testbed.Address
+    - Testbed
+    - Testbed.Container
+    - Testbed.Container.Command
+    - Testbed.Container.Flake
+    - Testbed.Container.Image
+    - Testbed.Container.Run
+    - Testbed.Process
+    - Testbed.Process.Run
+    - Testbed.Tool
   dependencies:
     - async >= 2.2 && < 2.3
     - bytestring >= 0.11 && < 0.13
@@ -77,7 +77,7 @@ tests:
     build-tools:
       - hspec-discover
     dependencies:
-      - podman-test
+      - testbed
       - async
       - bytestring
       - containers

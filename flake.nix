@@ -1,5 +1,5 @@
 {
-  description = "podman-test built with Nix, for its tests and documentation";
+  description = "testbed built with Nix, for its tests and documentation";
 
   # The binary cache of the project, named in every flake of jprupp's
   # Haskell packages. Nix takes these settings only from a user that the
@@ -32,22 +32,22 @@
               # the tests read, so that a change of the README builds
               # nothing.
               #
-              # The sandbox has no Podman, so the tests of pods are pending
-              # there (PODMAN_TEST_SKIP says so without asking Podman). The
+              # The sandbox has no Podman, so the tests of containers are pending
+              # there (TESTBED_NO_CONTAINERS says so without asking Podman). The
               # tests of plain processes run, with the Python that
-              # TEST_PROCESS_PYTHON names: naming it here makes it an input
+              # TESTBED_PYTHON names: naming it here makes it an input
               # of the build.
-              podman-test = hl.overrideCabal (drv: {
+              testbed = hl.overrideCabal (drv: {
                 preCheck = (drv.preCheck or "") + ''
-                  export PODMAN_TEST_SKIP=1
-                  export TEST_PROCESS_PYTHON=${pkgs.python3}/bin/python3
+                  export TESTBED_NO_CONTAINERS=1
+                  export TESTBED_PYTHON=${pkgs.python3}/bin/python3
                 '';
-              }) (final.callCabal2nix "podman-test" testSource { });
+              }) (final.callCabal2nix "testbed" testSource { });
             };
           librarySource = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [
-              ./podman-test.cabal
+              ./testbed.cabal
               ./LICENSE
               ./README.md
               ./CHANGELOG.md
@@ -83,7 +83,7 @@
             test -e "$out/noindex.cache"
           '';
           shell = hs.shellFor {
-            packages = p: [ p.podman-test ];
+            packages = p: [ p.testbed ];
             nativeBuildInputs = [ pkgs.cabal-install pkgs.hpack ];
             shellHook = ''
               export CABAL_CONFIG=${pkgs.writeText "cabal.config" ''
@@ -94,11 +94,11 @@
           };
         in {
           packages = {
-            podman-test = hs.podman-test;
-            default = hs.podman-test;
+            testbed = hs.testbed;
+            default = hs.testbed;
           };
           # `nix flake check` builds the package, so it runs the tests
-          checks.default = hs.podman-test;
+          checks.default = hs.testbed;
           devShells.default = shell;
         });
     in {

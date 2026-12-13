@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Podman.Run
+-- Module      : Testbed.Container.Run
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -13,16 +13,16 @@
 -- = A run
 --
 -- A run is one process, named by its process ID and the start time of the
--- process: see "Test.Process.Run", which holds the name, the test of whether
--- a run is going and 'privateFolder', for both back ends. Every pod and
--- container of a run carries the label @podman-test.run@ with its name, and
--- every pod has a folder under the folder of the run.
+-- process: see "Testbed.Process.Run", which holds the name, the test of whether
+-- a run is going and 'privateFolder', for both runners. Every group and
+-- container of a run carries the label @testbed.run@ with its name, and
+-- every group has a folder under the folder of the run.
 --
 -- = Clean-up without a reaper
 --
 -- A run removes its containers when the tests that use them end, even when
--- they fail. A run that is killed cannot, so the first pod of every run looks
--- for pods and folders of runs whose process is gone, and removes them. A
+-- they fail. A run that is killed cannot, so the first group of every run looks
+-- for groups and folders of runs whose process is gone, and removes them. A
 -- live run is never touched: its process exists, with the same start time.
 -- There is no reaper container to start, as the Docker world uses: the next
 -- run is the reaper.
@@ -30,20 +30,20 @@
 -- = The folder
 --
 -- Unix sockets have a short limit on the length of their path, 107 bytes on
--- Linux, so the folder has to be short: @$XDG_RUNTIME_DIR\/podman-test@,
--- which is in memory and private to the user, or @\/tmp\/podman-test-UID@
--- where there is no runtime folder. @PODMAN_TEST_DIR@ chooses another.
+-- Linux, so the folder has to be short: @$XDG_RUNTIME_DIR\/testbed@,
+-- which is in memory and private to the user, or @\/tmp\/testbed-UID@
+-- where there is no runtime folder. @TESTBED_CONTAINER_DIR@ chooses another.
 --
 -- = Private to the user
 --
--- The folder of each pod is open to everyone, so that a service that runs
+-- The folder of each group is open to everyone, so that a service that runs
 -- as another user in its container can make its socket there, and such a
 -- socket is open to everyone, so that the tests can connect to it. What
 -- keeps other users of the machine out is the folder above them all, which
 -- must be the user's alone ('privateFolder'). Without that, another user
 -- could reach the services of the tests, which have no password, or put
 -- files in the folders of their sockets.
-module Test.Podman.Run
+module Testbed.Container.Run
   ( -- * The run
     runName,
     runFolder,
@@ -80,25 +80,37 @@ import System.FilePath ((</>))
 import System.IO (IOMode (..), hClose, openFile)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.User (getEffectiveUserID)
-import Test.Podman.Command (podman)
-import Test.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
+import Testbed.Container.Command (engine)
+import Testbed.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
 
--- | The label that every pod and container of a run carries, with the name
+-- | The label that every group and container of a run carries, with the name
 -- of the run as its value.
 runLabel :: String
-runLabel = "podman-test.run"
+runLabel = "testbed.run"
 
--- | The folder under which every run has its own: @PODMAN_TEST_DIR@ if it is
--- set, @$XDG_RUNTIME_DIR\/podman-test@ if there is a runtime folder, and
--- @\/tmp\/podman-test-UID@ otherwise.
+-- | The label and the default folder of podman-test, the old name of the
+-- library, whose dead runs 'removeStaleRuns' removes too. Remove this when
+-- no machine has such runs left.
+legacyLabel, legacyName :: String
+legacyLabel = "podman-test.run"
+legacyName = "podman-test"
+
+-- | The folder under which every run has its own: @TESTBED_CONTAINER_DIR@ if
+-- it is set, @$XDG_RUNTIME_DIR\/testbed@ if there is a runtime folder, and
+-- @\/tmp\/testbed-UID@ otherwise.
 baseFolder :: IO FilePath
 baseFolder =
-  lookupEnv "PODMAN_TEST_DIR" >>= \case
+  lookupEnv "TESTBED_CONTAINER_DIR" >>= \case
     Just dir | not (null dir) -> return dir
-    _ ->
-      lookupEnv "XDG_RUNTIME_DIR" >>= \case
-        Just dir | not (null dir) -> return (dir </> "podman-test")
-        _ -> ("/tmp/podman-test-" <>) . show <$> getEffectiveUserID
+    _ -> defaultFolder "testbed"
+
+-- | @$XDG_RUNTIME_DIR\/NAME@ if there is a runtime folder, and
+-- @\/tmp\/NAME-UID@ otherwise.
+defaultFolder :: String -> IO FilePath
+defaultFolder name =
+  lookupEnv "XDG_RUNTIME_DIR" >>= \case
+    Just dir | not (null dir) -> return (dir </> name)
+    _ -> (("/tmp/" <> name <> "-") <>) . show <$> getEffectiveUserID
 
 -- | 'baseFolder', made private to the user ('privateFolder').
 privateBase :: IO FilePath
@@ -120,7 +132,7 @@ counter = unsafePerformIO (newIORef 0)
 {-# NOINLINE counter #-}
 
 -- | A number that no other call in this run gets, from 1 up: what keeps the
--- names of two pods of the same run apart.
+-- names of two groups of the same run apart.
 nextNumber :: IO Int
 nextNumber = atomicModifyIORef' counter (\n -> (n + 1, n + 1))
 
@@ -129,41 +141,56 @@ cleaned = unsafePerformIO (newIORef False)
 {-# NOINLINE cleaned #-}
 
 -- | 'removeStaleRuns' once in a run: the first call does it, and later
--- calls do nothing. 'Test.Podman.withPod' calls it.
+-- calls do nothing. 'Testbed.Container.withGroup' calls it.
 removeStale :: IO ()
 removeStale = do
   first <- atomicModifyIORef' cleaned (\done -> (True, not done))
   when first removeStaleRuns
 
--- | Remove the pods, with their containers, and the folders of runs whose
+-- | Remove the groups, with their containers, and the folders of runs whose
 -- process is gone. Nothing of a run that is going is ever removed, and a
 -- failure to remove something is not an error: a run that cannot clean up
 -- still runs.
+--
+-- It removes those of podman-test, the old name of the library, too: pods
+-- with its label, and the folders under its default folder.
 removeStaleRuns :: IO ()
 removeStaleRuns = do
-  -- the names of the pods of every run, and the run of each from the label:
-  -- podman pod ps writes labels differently from one version of Podman to
-  -- the next, but podman pod inspect keeps them in a map in every one
-  pods <-
-    lines
-      <$> podman ["pod", "ps", "--filter", "label=" <> runLabel, "--format", "{{.Name}}"]
-        `catch` \(_ :: SomeException) -> return []
-  forM_ pods $ \pod -> do
-    let labelOf = "{{index .Labels \"" <> runLabel <> "\"}}"
-    label <- try @SomeException (podman ["pod", "inspect", pod, "--format", labelOf])
-    case label of
-      Right name | not (null name) -> do
-        going <- alive name
-        unless going . void $
-          try @SomeException (podman ["pod", "rm", "--force", "--time", "0", pod])
-      _ -> return ()
-  base <- privateBase
-  exists <- doesDirectoryExist base
-  when exists $ do
-    names <- listDirectory base
-    forM_ [n | n <- names, n /= "locks"] $ \name -> do
-      going <- alive name
-      unless going . void $ try @SomeException (removeDirectoryRecursive (base </> name))
+  forM_ [runLabel, legacyLabel] removePods
+  privateBase >>= removeFolders
+  -- the folder of podman-test, where it is the user's alone
+  old <- defaultFolder legacyName
+  exists <- doesDirectoryExist old
+  when exists $
+    try @SomeException (privateFolder old) >>= \case
+      Right () -> removeFolders old
+      Left _ -> return ()
+  where
+    -- the names of the groups of every run, and the run of each from the
+    -- label: podman pod ps writes labels differently from one version of
+    -- Podman to the next, but podman pod inspect keeps them in a map in every
+    -- one
+    removePods lbl = do
+      pods <-
+        lines
+          <$> engine ["pod", "ps", "--filter", "label=" <> lbl, "--format", "{{.Name}}"]
+            `catch` \(_ :: SomeException) -> return []
+      forM_ pods $ \pod -> do
+        let labelOf = "{{index .Labels \"" <> lbl <> "\"}}"
+        label <- try @SomeException (engine ["pod", "inspect", pod, "--format", labelOf])
+        case label of
+          Right name | not (null name) -> do
+            going <- alive name
+            unless going . void $
+              try @SomeException (engine ["pod", "rm", "--force", "--time", "0", pod])
+          _ -> return ()
+    removeFolders base = do
+      exists <- doesDirectoryExist base
+      when exists $ do
+        names <- listDirectory base
+        forM_ [n | n <- names, n /= "locks"] $ \name -> do
+          going <- alive name
+          unless going . void $ try @SomeException (removeDirectoryRecursive (base </> name))
 
 -- | Run an action while holding the lock of this name, which every run of
 -- the machine shares: for what two runs must not do at once, such as

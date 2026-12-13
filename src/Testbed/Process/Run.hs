@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Process.Run
+-- Module      : Testbed.Process.Run
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -9,8 +9,8 @@
 -- What every run of the tests needs to know about itself and about other
 -- runs, whatever starts its services: its name, whether another run is still
 -- going, the start time of a process, and folders that are the user's alone.
--- Both back ends use it: "Test.Process" for plain processes and
--- "Test.Podman.Run" for pods. It has nothing about Podman in it.
+-- Both runners use it: "Testbed.Process" for plain processes and
+-- "Testbed.Container.Run" for groups. It has nothing about Podman in it.
 --
 -- = A run
 --
@@ -28,7 +28,7 @@
 -- user's alone ('privateFolder'): made with no access for anyone else, and
 -- refused if it is not a folder of the user, as when another user made it
 -- first in @\/tmp@, or put a link to a folder of theirs there.
-module Test.Process.Run
+module Testbed.Process.Run
   ( -- * The run
     runName,
     alive,
@@ -72,7 +72,7 @@ runName = unsafePerformIO $ do
 {-# NOINLINE runName #-}
 
 -- | Whether a name is made of lowercase letters, digits and dashes, and not
--- empty: the names of pods, containers, endpoints and programs.
+-- empty: the names of groups, containers, endpoints and programs.
 goodName :: String -> Bool
 goodName s = not (null s) && all (\c -> isAsciiLower c || isDigit c || c == '-') s
 
@@ -121,7 +121,7 @@ instance Show UnsafeFolder where
         "of the tests is not private to this user:",
         why <> ".",
         "Remove it, or choose another:",
-        "PODMAN_TEST_DIR for pods, TEST_PROCESS_DIR for plain processes."
+        "TESTBED_CONTAINER_DIR for containers, TESTBED_PROCESS_DIR for plain processes."
       ]
 
 instance Exception UnsafeFolder

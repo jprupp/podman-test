@@ -1,23 +1,23 @@
 -- |
--- Module      : Test.BackendSpec
+-- Module      : TestbedSpec
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
 -- Portability : Linux
 --
--- Tests of the choice of a back end: every case of the rule, without the
+-- Tests of the choice of a runner: every case of the rule, without the
 -- machine, and a service run through the choice as a plain process. None of
 -- them needs Podman, so they run in the sandbox of a Nix build.
-module Test.BackendSpec (spec) where
+module TestbedSpec (spec) where
 
 import Data.Map.Strict qualified as Map
-import Test.Backend
 import Test.Hspec
-import Test.Podman (container, pod)
-import Test.Podman.Image (Image (..))
-import Test.Process (Program (..), Ready (..))
-import Test.ProcessSpec (echo, python)
+import Testbed
+import Testbed.Container (container, containerGroup)
+import Testbed.Container.Image (Image (..))
+import Testbed.Process (Process (..), Ready (..))
+import Testbed.ProcessSpec (echo, python)
 
 spec :: Spec
 spec = do
@@ -26,11 +26,11 @@ spec = do
     it "runs plain processes when every variable is set" $
       choose both (Left "no podman") `shouldBe` Right (Processes (Map.fromList [(v, p) | (v, Just p) <- both]))
 
-    it "runs pods when none is set and Podman can run" $
+    it "runs groups when none is set and Podman can run" $
       choose [("A", Nothing), ("B", Nothing)] (Right ()) `shouldBe` Right Containers
 
     it "fails, and does not skip, when none is set and Podman cannot run" $
-      choose [("A", Nothing), ("B", Nothing)] (Left "no podman") `shouldBe` Left (NoBackend ["A", "B"] "no podman")
+      choose [("A", Nothing), ("B", Nothing)] (Left "no podman") `shouldBe` Left (NoRunner ["A", "B"] "no podman")
 
     it "fails when some are set, and names which" $
       choose [("A", Just "/a"), ("B", Nothing)] (Right ()) `shouldBe` Left (SomeSet ["A"] ["B"])
@@ -44,7 +44,7 @@ spec = do
           Service
             { variable = "TEST_ECHO",
               process = \p -> (echo p) {ready = ReadyOnConnect},
-              pod = pod "echo" [container "echo" (Registry "docker.io/library/python:3-alpine")],
+              group = containerGroup "echo" [container "echo" (Registry "docker.io/library/python:3-alpine")],
               endpoint = "echo"
             }
     it "runs a service as a plain process from the path of its variable" $ case py of

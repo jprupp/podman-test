@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Process
+-- Module      : Testbed.Process
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -7,8 +7,8 @@
 -- Portability : Linux
 --
 -- The programs that a test needs, such as a database or a node, run as plain
--- processes: the other back end of the library, beside the pods of
--- "Test.Podman". It has nothing about Podman in it.
+-- processes: the other runner of the library, beside the groups of
+-- "Testbed.Container". It has nothing about Podman in it.
 --
 -- = Purpose
 --
@@ -16,9 +16,9 @@
 -- container runtime: a test that asks for a container cannot run there. A
 -- program that the build has among its inputs can, as a plain process in the
 -- same sandbox. This module runs such a program for as long as an action, as
--- 'Test.Podman.withPod' runs a pod: it starts it in a folder of its own, waits
+-- 'Testbed.Container.withGroup' runs a group: it starts it in a folder of its own, waits
 -- until it is ready, gives the action its address, and stops it however the
--- action ends. "Test.Backend" chooses between the two back ends, so that a
+-- action ends. "Testbed" chooses between the two runners, so that a
 -- test is written once.
 --
 -- It is not a way to run whatever the machine has. A program is named by its
@@ -67,7 +67,7 @@
 --   programs. So every run records its programs, each one's process group and
 --   start time, in a run folder ('runFolder'), and the first program of the
 --   next run kills those of runs that are gone and removes their folders, as
---   "Test.Podman.Run" does for the pods of dead runs. A process is killed only
+--   "Testbed.Container.Run" does for the groups of dead runs. A process is killed only
 --   if it still has the start time that was recorded, so a process that was
 --   given the number of a dead one is never touched.
 --
@@ -76,12 +76,12 @@
 -- A Python that answers on a Unix socket of its folder:
 --
 -- @
--- import Test.Address (connectTo)
--- import Test.Process
+-- import Testbed.Address (connectTo)
+-- import Testbed.Process
 --
--- echo :: Program
+-- echo :: Process
 -- echo =
---   (program \"echo\" \"\/nix\/store\/...-python3\/bin\/python3\" (AskVersion [\"--version\"] \"Python 3.13.9\"))
+--   (process \"echo\" \"\/nix\/store\/...-python3\/bin\/python3\" (AskVersion [\"--version\"] \"Python 3.13.9\"))
 --     { listen = ListenOnSocket \"echo.sock\",
 --       arguments = \\p -> [inFolder p \"echo.py\", inFolder p \"echo.sock\"],
 --       files = \\_ -> [(\"echo.py\", script)],
@@ -89,8 +89,8 @@
 --     }
 --
 -- main :: IO ()
--- main = withProgram echo $ \\r -> do
---   s <- connectTo (programAddress r)
+-- main = withProcess echo $ \\r -> do
+--   s <- connectTo (processAddress r)
 --   ...
 -- @
 --
@@ -105,10 +105,10 @@
 -- * The paths of sockets are at most 107 bytes on Linux: the folder is short,
 --   but a long name can still pass that, which is refused before anything
 --   starts.
-module Test.Process
+module Testbed.Process
   ( -- * Programs
-    Program (..),
-    program,
+    Process (..),
+    process,
     VersionCheck (..),
     Listen (..),
     Ready (..),
@@ -116,16 +116,16 @@ module Test.Process
     inFolder,
 
     -- * Running programs
-    withProgram,
-    Running,
-    programAddress,
-    programPlace,
-    signalProgram,
-    restartProgram,
-    crashProgram,
+    withProcess,
+    RunningProcess,
+    processAddress,
+    processPlace,
+    signalProcess,
+    restartProcess,
+    killProcess,
 
     -- * Errors
-    ProgramError (..),
+    ProcessError (..),
 
     -- * Runs and their clean-up
     baseFolder,
@@ -188,7 +188,8 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Directory (createDirectory)
 import System.Posix.Files (setFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), defaultFileFlags, fdToHandle, openFd)
-import System.Posix.Signals (Signal, sigKILL, sigTERM, signalProcess, signalProcessGroup)
+import System.Posix.Signals (Signal, sigKILL, sigTERM, signalProcessGroup)
+import System.Posix.Signals qualified as Signals
 import System.Posix.Types (ProcessID)
 import System.Posix.User (getEffectiveUserID)
 import System.Process
@@ -203,15 +204,15 @@ import System.Process
     waitForProcess,
   )
 import System.Timeout (timeout)
-import Test.Address (Address (..), connectTo)
-import Test.Process.Run (alive, goodName, privateFolder, runName, startTime)
+import Testbed.Address (Address (..), connectTo)
+import Testbed.Process.Run (alive, goodName, privateFolder, runName, startTime)
 
 -------------------------------------------------------------------------------
 -- Programs
 -------------------------------------------------------------------------------
 
 -- | A program to run, and how.
-data Program = Program
+data Process = Process
   { -- | a short name, of lowercase letters, digits and dashes, which names
     -- its folder and the messages about it
     name :: !String,
@@ -248,9 +249,9 @@ data Program = Program
 -- on a socket named after it, takes no arguments, variables or files, and is
 -- ready when the socket accepts a connection, within a minute. It has 30
 -- seconds to end, and no line of its output says that a port is taken.
-program :: String -> FilePath -> VersionCheck -> Program
-program name path version =
-  Program
+process :: String -> FilePath -> VersionCheck -> Process
+process name path version =
+  Process
     { name,
       executable = path,
       version,
@@ -294,7 +295,7 @@ data Ready
     ReadyOnConnect
   | -- | this check, which this text describes, returns 'True', tried again at
     -- once while it does not. An exception of the check counts as not yet.
-    ReadyOnProbe !String !(Running -> IO Bool)
+    ReadyOnProbe !String !(RunningProcess -> IO Bool)
 
 instance Show Ready where
   show (ReadyOnLine t) = "a line of the output shows " <> show t
@@ -318,7 +319,7 @@ inFolder p n = p.folder </> n
 -------------------------------------------------------------------------------
 
 -- | Why a program did not run.
-data ProgramError
+data ProcessError
   = -- | the program of this name cannot run, for this reason, which is known
     -- before anything starts
     BadProgram !String !String
@@ -333,7 +334,7 @@ data ProgramError
     NotReady !String !Int ![String]
   deriving (Eq)
 
-instance Show ProgramError where
+instance Show ProcessError where
   show = \case
     BadProgram n why -> "The program " <> n <> " cannot run: " <> why
     WrongVersion n path said want ->
@@ -345,24 +346,24 @@ instance Show ProgramError where
     EndedEarly n code ls -> "The program " <> n <> " ended (" <> show code <> ") before it was ready:\n" <> unlines ls
     NotReady n s ls -> "The program " <> n <> " was not ready in " <> show s <> " seconds:\n" <> unlines ls
 
-instance Exception ProgramError
+instance Exception ProcessError
 
 -------------------------------------------------------------------------------
 -- Running programs
 -------------------------------------------------------------------------------
 
 -- | A program that runs, and may be signalled and started again.
-data Running = Running
-  { spec :: !Program,
+data RunningProcess = RunningProcess
+  { spec :: !Process,
     place :: !Place,
     -- | where it is recorded for the clean-up of a crashed run
     record :: !FilePath,
     -- | its process, if one runs
-    current :: !(IORef (Maybe Process))
+    current :: !(IORef (Maybe Child))
   }
 
 -- | A process of a program, with what watches it.
-data Process = Process
+data Child = Child
   { handle :: !ProcessHandle,
     pid :: !ProcessID,
     -- | set when the process has ended
@@ -376,17 +377,17 @@ data Process = Process
   }
 
 -- | The address where a running program listens.
-programAddress :: Running -> Address
-programAddress r = r.place.address
+processAddress :: RunningProcess -> Address
+processAddress r = r.place.address
 
 -- | The folder and address of a running program.
-programPlace :: Running -> Place
-programPlace r = r.place
+processPlace :: RunningProcess -> Place
+processPlace r = r.place
 
 -- | The last lines of the output of a running program, its standard output
 -- and its errors together, the oldest first: the last 40 at most.
-programOutput :: Running -> IO [String]
-programOutput r =
+processOutput :: RunningProcess -> IO [String]
+processOutput r =
   readIORef r.current >>= \case
     Nothing -> return []
     Just p -> reverse <$> readIORef p.recent
@@ -404,8 +405,8 @@ linesKept = 40
 -- version ('WrongVersion'); then it is started and the action waits until it
 -- is ready ('EndedEarly', 'NotReady'). The first program of a run kills what
 -- crashed runs left behind ('removeStaleRuns').
-withProgram :: Program -> (Running -> IO a) -> IO a
-withProgram spec act = do
+withProcess :: Process -> (RunningProcess -> IO a) -> IO a
+withProcess spec act = do
   either (throwIO . BadProgram spec.name) return =<< check spec
   removeStale
   n <- nextNumber
@@ -420,7 +421,7 @@ withProgram spec act = do
               unwords
                 [ "the socket",
                   dir </> s,
-                  "has a path longer than 107 bytes: use a shorter name, or TEST_PROCESS_DIR"
+                  "has a path longer than 107 bytes: use a shorter name, or TESTBED_PROCESS_DIR"
                 ]
       _ -> return ()
     checkVersion spec dir
@@ -431,7 +432,7 @@ withProgram spec act = do
     use `finally` stopCurrent spec ref record
 
 -- | Why a program cannot run, if that is known before it starts.
-check :: Program -> IO (Either String ())
+check :: Process -> IO (Either String ())
 check spec
   | not (goodName spec.name) = bad ("its name " <> show spec.name <> " is not lowercase letters, digits and dashes")
   | not (isAbsolute spec.executable) =
@@ -463,7 +464,7 @@ makeFolder dir = do
 -- | Start a program in its folder and wait until it is ready. A program on a
 -- port of the loopback interface that ends saying that the port is taken is
 -- started again on another port, five times in all.
-start :: Program -> FilePath -> FilePath -> IORef (Maybe Process) -> IO Running
+start :: Process -> FilePath -> FilePath -> IORef (Maybe Child) -> IO RunningProcess
 start spec dir record ref = case spec.listen of
   ListenOnSocket s -> attempt (UnixSocket (dir </> s)) >>= either throwIO return
   ListenOnLoopback -> onPort (5 :: Int)
@@ -477,19 +478,19 @@ start spec dir record ref = case spec.listen of
           | otherwise -> throwIO e
         Left e -> throwIO e
     attempt addr = do
-      let r = Running {spec, place = Place {folder = dir, address = addr}, record, current = ref}
+      let r = RunningProcess {spec, place = Place {folder = dir, address = addr}, record, current = ref}
       p <- launch r
       outcome <- try (awaitReady r p)
       case outcome of
         Right () -> return (Right r)
-        Left (e :: ProgramError) -> do
+        Left (e :: ProcessError) -> do
           stopCurrent spec ref record
           return (Left e)
 
 -- | Start a process of a program, record it, and make it the current one.
 -- The output, with the errors, is read by a thread of ours, and the process
 -- has a group of its own, so that it can be stopped with its children.
-launch :: Running -> IO Process
+launch :: RunningProcess -> IO Child
 launch r = do
   writeFiles r.spec r.place
   -- the socket of a process that was killed is still there, and a program
@@ -529,7 +530,7 @@ launch r = do
         Nothing -> throwIO (BadProgram r.spec.name "the system gave its process no number")
     ended <- async (waitForProcess h)
     reader <- async (readOutput r.spec out recent signalled)
-    let p = Process {handle = h, pid, ended, reader, recent, signalled}
+    let p = Child {handle = h, pid, ended, reader, recent, signalled}
     writeIORef r.current (Just p)
     started <- startTime (show pid)
     -- a process that has ended already has no start time, and nothing to
@@ -539,7 +540,7 @@ launch r = do
 
 -- | Write the files of a program into its folder, each open to the user
 -- alone, before it starts.
-writeFiles :: Program -> Place -> IO ()
+writeFiles :: Process -> Place -> IO ()
 writeFiles spec p = forM_ (spec.files p) $ \(n, text) -> do
   unless (goodFile n) $ throwIO (BadProgram spec.name ("the name " <> show n <> " of a file is not a file name"))
   let path = inFolder p n
@@ -549,7 +550,7 @@ writeFiles spec p = forM_ (spec.files p) $ \(n, text) -> do
 
 -- | Read the output of a process to its end, keeping its last lines, and say
 -- when a line holds the text that the program names as its signal.
-readOutput :: Program -> Handle -> IORef [String] -> TMVar () -> IO ()
+readOutput :: Process -> Handle -> IORef [String] -> TMVar () -> IO ()
 readOutput spec out recent signalled = loop `finally` hClose out
   where
     loop =
@@ -568,7 +569,7 @@ readOutput spec out recent signalled = loop `finally` hClose out
 -- | Wait until a process is ready, as its program says: no sooner, and no
 -- later than it ends, which is an error with its last lines, or than the
 -- bound passes.
-awaitReady :: Running -> Process -> IO ()
+awaitReady :: RunningProcess -> Child -> IO ()
 awaitReady r p = do
   outcome <- timeout (r.spec.readyWithin * 1000000) $ case r.spec.ready of
     ReadyOnLine _ -> atomically ((Right <$> readTMVar p.signalled) `orElse` (Left <$> waitSTM p.ended))
@@ -600,12 +601,12 @@ awaitReady r p = do
 
 -- | Stop the current process of a program, if there is one, and forget its
 -- record.
-stopCurrent :: Program -> IORef (Maybe Process) -> FilePath -> IO ()
+stopCurrent :: Process -> IORef (Maybe Child) -> FilePath -> IO ()
 stopCurrent spec ref record =
   readIORef ref >>= \case
     Nothing -> return ()
     Just p -> do
-      stopProcess spec p
+      stopChild spec p
       writeIORef ref Nothing
       void (try @IOException (removeFile record))
 
@@ -613,8 +614,8 @@ stopCurrent spec ref record =
 -- takes as the order to end cleanly, then @SIGKILL@ to the group, which
 -- reaches what is still there when the process has ended or the bound has
 -- passed.
-stopProcess :: Program -> Process -> IO ()
-stopProcess spec p = do
+stopChild :: Process -> Child -> IO ()
+stopChild spec p = do
   quietly (signalProcessGroup sigTERM p.pid)
   _ <- timeout (spec.stopWithin * 1000000) (waitCatch p.ended)
   quietly (signalProcessGroup sigKILL p.pid)
@@ -626,45 +627,45 @@ quietly :: IO () -> IO ()
 quietly = handle (\(_ :: IOException) -> return ())
 
 -- | Print the last lines of the output of a program to the standard error.
-printOutput :: Running -> IO ()
+printOutput :: RunningProcess -> IO ()
 printOutput r = do
-  ls <- programOutput r
+  ls <- processOutput r
   hPutStrLn stderr ("--- the output of " <> r.spec.name <> ":\n" <> unlines ls)
 
 -- | Send a signal to the process of a program, not to its children: to stop
 -- it in its tracks (@SIGSTOP@) and let it go on (@SIGCONT@), for example.
-signalProgram :: Running -> Signal -> IO ()
-signalProgram r sig =
+signalProcess :: RunningProcess -> Signal -> IO ()
+signalProcess r sig =
   readIORef r.current >>= \case
     Nothing -> throwIO (BadProgram r.spec.name "it does not run")
-    Just p -> signalProcess sig p.pid
+    Just p -> Signals.signalProcess sig p.pid
 
--- | Stop a program as 'withProgram' does at the end, start it again with the
+-- | Stop a program as 'withProcess' does at the end, start it again with the
 -- same arguments, in the same folder and on the same address, and wait until
 -- it is ready.
-restartProgram :: Running -> IO ()
-restartProgram r = do
+restartProcess :: RunningProcess -> IO ()
+restartProcess r = do
   stopCurrent r.spec r.current r.record
   again r
 
 -- | Kill a program's group with @SIGKILL@, as a machine that fails does, so
 -- that it flushes nothing, start it again with the same arguments, in the
 -- same folder and on the same address, and wait until it is ready.
-crashProgram :: Running -> IO ()
-crashProgram r = do
+killProcess :: RunningProcess -> IO ()
+killProcess r = do
   readIORef r.current >>= mapM_ (\p -> quietly (signalProcessGroup sigKILL p.pid))
   stopCurrent r.spec r.current r.record
   again r
 
 -- | Start a program again where it ran, and wait until it is ready.
-again :: Running -> IO ()
+again :: RunningProcess -> IO ()
 again r = do
   p <- launch r
   awaitReady r p `onException` stopCurrent r.spec r.current r.record
 
 -- | Ask a program its version, and compare the answer with the one that the
 -- tests expect.
-checkVersion :: Program -> FilePath -> IO ()
+checkVersion :: Process -> FilePath -> IO ()
 checkVersion spec dir = case spec.version of
   NoVersionCheck -> return ()
   AskVersion args want -> do
@@ -711,14 +712,14 @@ freePort = do
 -- Runs and their clean-up
 -------------------------------------------------------------------------------
 
--- | The folder under which every run has its own: @TEST_PROCESS_DIR@ if it
+-- | The folder under which every run has its own: @TESTBED_PROCESS_DIR@ if it
 -- is set, @$XDG_RUNTIME_DIR\/test-process@ if there is a runtime folder, and
 -- @test-process-UID@ in the temporary folder otherwise (@$TMPDIR@ or
 -- @\/tmp@). It is made private to the user ('privateFolder').
 baseFolder :: IO FilePath
 baseFolder = do
   dir <-
-    lookupEnv "TEST_PROCESS_DIR" >>= \case
+    lookupEnv "TESTBED_PROCESS_DIR" >>= \case
       Just dir | not (null dir) -> return dir
       _ ->
         lookupEnv "XDG_RUNTIME_DIR" >>= \case

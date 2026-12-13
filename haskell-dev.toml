@@ -1,4 +1,4 @@
-# What sets podman-test apart for haskell-dev, the development loop of
+# What sets testbed apart for haskell-dev, the development loop of
 # https://github.com/jprupp/tools: `haskell-dev build`, `test` and `docs`.
 
 # The builder of haskell-dev here: Nix, that is Cabal in the Nix development
@@ -7,7 +7,7 @@ builder = "nix"
 
 # The spec modules that take most of the time of the tests. Each of their
 # groups is run apart, so that the test processes share them evenly: each
-# group is one thing, with pods of its own.
+# group is one thing, with groups of containers of its own.
 slow-specs = [
-  "Test.Podman",
+  "Testbed.Container",
 ]

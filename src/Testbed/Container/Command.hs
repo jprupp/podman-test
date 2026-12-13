@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Podman.Command
+-- Module      : Testbed.Container.Command
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -22,15 +22,15 @@
 -- A test that hangs is worse than one that fails: CI kills it after an hour
 -- and says nothing about why. A call to @podman@ can hang when its storage is
 -- locked by a crashed process, or when a registry does not answer. So every
--- call here gives up after a deadline, and throws a t'PodmanError' that says
+-- call here gives up after a deadline, and throws a t'EngineError' that says
 -- what it ran and what Podman printed.
 --
 -- = Which podman
 --
--- The program is the one named by @PODMAN_TEST_PODMAN@, if it is set, or the
+-- The program is the one named by @TESTBED_ENGINE@, if it is set, or the
 -- first @podman@ on the @PATH@, or else the one of the machine: in
 -- @\/usr\/bin@, @\/usr\/local\/bin@, or @\/run\/current-system\/sw\/bin@
--- on NixOS ('findPodman'). The last is for builds in a pure Nix shell, as
+-- on NixOS ('findEngine'). The last is for builds in a pure Nix shell, as
 -- @stack --nix@ makes them: the shell keeps the files of the machine but
 -- leaves only packages of Nix on the @PATH@, so the tests would not find
 -- the Podman that the machine has.
@@ -38,26 +38,26 @@
 -- The machine's Podman cannot come from Nix: rootless Podman needs
 -- @newuidmap@ and @newgidmap@, which must be setuid, and nothing in the
 -- store of Nix can be. So it runs in an environment of its own
--- ('podmanEnvironment'): the folders of the machine at the end of the
+-- ('engineEnvironment'): the folders of the machine at the end of the
 -- @PATH@, where it finds those programs and its other helpers, NixOS's
 -- @\/run\/wrappers\/bin@ first among them, and no @LD_LIBRARY_PATH@ or
 -- @LD_PRELOAD@, which a shell of Nix may set, and which would make a
 -- program of the machine load libraries of Nix. The program is looked for
 -- once in a run.
-module Test.Podman.Command
+module Testbed.Container.Command
   ( -- * Running podman
-    podman,
-    podmanWithin,
-    podmanStatus,
-    PodmanError (..),
+    engine,
+    engineWithin,
+    engineStatus,
+    EngineError (..),
 
     -- * Whether podman can run
-    podmanUsable,
-    podmanPath,
+    engineUsable,
+    enginePath,
 
     -- * Which podman
-    findPodman,
-    podmanEnvironment,
+    findEngine,
+    engineEnvironment,
     machineFolders,
   )
 where
@@ -76,49 +76,49 @@ import System.Timeout (timeout)
 
 -- | A call to @podman@ that failed or ran out of time, with what it was
 -- given and what it printed.
-data PodmanError
+data EngineError
   = -- | it exited with this code, and printed this on its standard error
-    PodmanFailed ![String] !Int !String
+    EngineFailed ![String] !Int !String
   | -- | it did not end within so many seconds
-    PodmanTimedOut ![String] !Int
-  | -- | there is no podman to run, for this reason ('findPodman')
-    PodmanMissing !String
+    EngineTimedOut ![String] !Int
+  | -- | there is no podman to run, for this reason ('findEngine')
+    EngineMissing !String
   deriving (Eq)
 
-instance Show PodmanError where
-  show (PodmanFailed args code err) =
+instance Show EngineError where
+  show (EngineFailed args code err) =
     "podman " <> unwords args <> " exited with " <> show code <> ": " <> trim err
-  show (PodmanTimedOut args secs) =
+  show (EngineTimedOut args secs) =
     "podman " <> unwords args <> " did not end within " <> show secs <> " seconds"
-  show (PodmanMissing why) = why
+  show (EngineMissing why) = why
 
-instance Exception PodmanError
+instance Exception EngineError
 
 -- | Run @podman@ with these arguments, and give what it printed on its
 -- standard output, without the white space at its end. Throws a
--- t'PodmanError' if it fails, or if it takes more than two minutes.
-podman :: [String] -> IO String
-podman = podmanWithin 120
+-- t'EngineError' if it fails, or if it takes more than two minutes.
+engine :: [String] -> IO String
+engine = engineWithin 120
 
--- | 'podman' with a deadline of so many seconds, for what can take longer,
+-- | 'engine' with a deadline of so many seconds, for what can take longer,
 -- such as pulling or building an image.
-podmanWithin :: Int -> [String] -> IO String
-podmanWithin secs args =
-  podmanStatus secs args >>= \case
+engineWithin :: Int -> [String] -> IO String
+engineWithin secs args =
+  engineStatus secs args >>= \case
     (ExitSuccess, out, _) -> return (trim out)
-    (ExitFailure code, _, err) -> throwIO (PodmanFailed args code err)
+    (ExitFailure code, _, err) -> throwIO (EngineFailed args code err)
 
 -- | Run @podman@ and give its exit code and both of its outputs, whether it
 -- succeeded or not, for a call whose failure is an answer, such as
 -- @podman image exists@. Throws only if it does not end in time.
-podmanStatus :: Int -> [String] -> IO (ExitCode, String, String)
-podmanStatus secs args =
+engineStatus :: Int -> [String] -> IO (ExitCode, String, String)
+engineStatus secs args =
   found >>= \case
-    Left why -> throwIO (PodmanMissing why)
+    Left why -> throwIO (EngineMissing why)
     Right (program, environment) -> do
       let process = (proc program args) {env = Just environment}
       timeout (secs * 1000000) (readCreateProcessWithExitCode process "") >>= \case
-        Nothing -> throwIO (PodmanTimedOut args secs)
+        Nothing -> throwIO (EngineTimedOut args secs)
         Just result -> return result
 
 -- | The podman of this run and the environment to run it in, looked for at
@@ -129,8 +129,8 @@ found =
     Just r -> return r
     Nothing -> do
       environment <- getEnvironment
-      program <- findPodman environment
-      let r = (\path -> (path, podmanEnvironment environment)) <$> program
+      program <- findEngine environment
+      let r = (\path -> (path, engineEnvironment environment)) <$> program
       atomicModifyIORef' foundRef (\_ -> (Just r, r))
 
 foundRef :: IORef (Maybe (Either String (FilePath, [(String, String)])))
@@ -138,8 +138,8 @@ foundRef = unsafePerformIO (newIORef Nothing)
 {-# NOINLINE foundRef #-}
 
 -- | The podman that the calls of this run use, if there is one.
-podmanPath :: IO (Maybe FilePath)
-podmanPath = either (const Nothing) (Just . fst) <$> found
+enginePath :: IO (Maybe FilePath)
+enginePath = either (const Nothing) (Just . fst) <$> found
 
 -- | The folders of the machine where its programs are, in the order in which
 -- they are looked in: NixOS's setuid wrappers and its system, then those
@@ -149,16 +149,16 @@ machineFolders =
   ["/run/wrappers/bin", "/run/current-system/sw/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 -- | Find the podman to run, in an environment: the program that
--- @PODMAN_TEST_PODMAN@ names, if it is set; the first @podman@ on the
+-- @TESTBED_ENGINE@ names, if it is set; the first @podman@ on the
 -- @PATH@; or the first in the folders of the machine where Podman is
 -- installed. Gives why there is none, if there is none.
-findPodman :: [(String, String)] -> IO (Either String FilePath)
-findPodman environment = case lookup "PODMAN_TEST_PODMAN" environment of
+findEngine :: [(String, String)] -> IO (Either String FilePath)
+findEngine environment = case lookup "TESTBED_ENGINE" environment of
   Just named
     | not (null named) ->
         runnable named >>= \case
           True -> return (Right named)
-          False -> return (Left ("PODMAN_TEST_PODMAN names " <> named <> ", which is not a program that can run"))
+          False -> return (Left ("TESTBED_ENGINE names " <> named <> ", which is not a program that can run"))
   _ -> first (map (</> "podman") (onPath <> installed))
   where
     onPath = maybe [] splitSearchPath (lookup "PATH" environment)
@@ -168,7 +168,7 @@ findPodman environment = case lookup "PODMAN_TEST_PODMAN" environment of
         return . Left $
           "podman is not on the PATH, nor in "
             <> intercalate ", " installed
-            <> ": install Podman, or name it with PODMAN_TEST_PODMAN"
+            <> ": install Podman, or name it with TESTBED_ENGINE"
       p : ps -> runnable p >>= \ok -> if ok then return (Right p) else first ps
     runnable p = do
       exists <- doesFileExist p
@@ -179,8 +179,8 @@ findPodman environment = case lookup "PODMAN_TEST_PODMAN" environment of
 -- so that podman finds @newuidmap@ and its other helpers where the machine
 -- has them; and no @LD_LIBRARY_PATH@ or @LD_PRELOAD@, which would make a
 -- program of the machine load the libraries of a shell of Nix.
-podmanEnvironment :: [(String, String)] -> [(String, String)]
-podmanEnvironment environment =
+engineEnvironment :: [(String, String)] -> [(String, String)]
+engineEnvironment environment =
   ("PATH", path) : [kv | kv@(k, _) <- environment, k `notElem` ["PATH", "LD_LIBRARY_PATH", "LD_PRELOAD"]]
   where
     current = maybe [] splitSearchPath (lookup "PATH" environment)
@@ -190,20 +190,20 @@ podmanEnvironment environment =
 -- it cannot: @Right ()@, or @Left@ a reason to show for the tests that are
 -- skipped.
 --
--- It cannot when @PODMAN_TEST_SKIP@ is set, to any value, when there is no
--- podman to run ('findPodman'), or when @podman info@ fails, as it does
+-- It cannot when @TESTBED_NO_CONTAINERS@ is set, to any value, when there is no
+-- podman to run ('findEngine'), or when @podman info@ fails, as it does
 -- when the user has no subordinate IDs for rootless containers. A test
 -- framework can mark the tests as pending with the reason, so that a machine
 -- without Podman runs the rest of the tests and says what it left out.
-podmanUsable :: IO (Either String ())
-podmanUsable =
-  lookupEnv "PODMAN_TEST_SKIP" >>= \case
-    Just _ -> return (Left "PODMAN_TEST_SKIP is set")
+engineUsable :: IO (Either String ())
+engineUsable =
+  lookupEnv "TESTBED_NO_CONTAINERS" >>= \case
+    Just _ -> return (Left "TESTBED_NO_CONTAINERS is set")
     Nothing ->
       found >>= \case
         Left why -> return (Left why)
         Right _ ->
-          podmanStatus 60 ["info", "--format", "{{.Host.Arch}}"] >>= \case
+          engineStatus 60 ["info", "--format", "{{.Host.Arch}}"] >>= \case
             (ExitSuccess, _, _) -> return (Right ())
             (_, _, err) -> return (Left ("podman info failed: " <> trim err))
 

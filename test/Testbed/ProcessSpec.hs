@@ -1,22 +1,22 @@
 -- |
--- Module      : Test.ProcessSpec
+-- Module      : Testbed.ProcessSpec
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
 -- Portability : Linux
 --
--- Tests of the plain-process back end, with a small server in Python: on a
+-- Tests of the plain-process runner, with a small server in Python: on a
 -- socket and on a port, ready by a connection, a line or a probe; ports that
 -- are taken; versions; secrets in files and variables; programs that end
 -- early or are never ready; restarts and crashes; and the clean-up of the
 -- programs of runs that died.
 --
 -- None of them needs Podman, so they run in the sandbox of a Nix build. The
--- Python is the one that @TEST_PROCESS_PYTHON@ names, which the flake sets
+-- Python is the one that @TESTBED_PYTHON@ names, which the flake sets
 -- to its own; elsewhere it is the first @python3@ on the @PATH@, and the
 -- tests are pending where there is none.
-module Test.ProcessSpec (spec, python, echo) where
+module Testbed.ProcessSpec (spec, python, echo) where
 
 import Control.Exception (bracket, evaluate, throwIO, try)
 import Control.Monad (void)
@@ -31,7 +31,8 @@ import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Posix.Files (fileMode, getFileStatus)
-import System.Posix.Signals (nullSignal, signalProcess)
+import System.Posix.Signals (nullSignal)
+import System.Posix.Signals qualified as Signals
 import System.Posix.Types (FileMode)
 import System.Process
   ( CreateProcess (..),
@@ -44,17 +45,17 @@ import System.Process
     terminateProcess,
     waitForProcess,
   )
-import Test.Address
 import Test.Hspec
-import Test.Process
-import Test.Process.Run (startTime)
+import Testbed.Address
+import Testbed.Process
+import Testbed.Process.Run (startTime)
 
 -- | The Python of the tests, or why there is none.
 python :: IO (Either String FilePath)
 python =
-  lookupEnv "TEST_PROCESS_PYTHON" >>= \case
+  lookupEnv "TESTBED_PYTHON" >>= \case
     Just p -> return (Right p)
-    Nothing -> maybe (Left "no python3 here: set TEST_PROCESS_PYTHON") Right <$> findExecutable "python3"
+    Nothing -> maybe (Left "no python3 here: set TESTBED_PYTHON") Right <$> findExecutable "python3"
 
 -- | A server that listens on a Unix socket or a port, says @listening@, and
 -- answers every connection with its secret file and its variable @SECRET@.
@@ -90,9 +91,9 @@ server =
     ]
 
 -- | The server, on a socket, with a secret in a file and one in a variable.
-echo :: FilePath -> Program
+echo :: FilePath -> Process
 echo py =
-  (program "echo" py NoVersionCheck)
+  (process "echo" py NoVersionCheck)
     { arguments = \p -> [inFolder p "server.py"] <> where_ p,
       files = \_ -> [("server.py", server), ("secret", "s3cret")],
       environment = \_ -> [("SECRET", "from-env")]
@@ -107,12 +108,14 @@ answer :: Address -> IO String
 answer a = bracket (connectTo a) close $ \s -> C.unpack <$> recv s 256
 
 -- | The process ID that the server wrote in its folder.
-pidOf :: Running -> IO Int
-pidOf r = readFile (inFolder (programPlace r) "pid") >>= evaluate . read
+pidOf :: RunningProcess -> IO Int
+pidOf r = readFile (inFolder (processPlace r) "pid") >>= evaluate . read
 
 -- | Whether a process of this ID exists.
 exists :: Int -> IO Bool
-exists pid = either (\(_ :: IOError) -> False) (const True) <$> try (signalProcess nullSignal (fromIntegral pid))
+exists pid =
+  either (\(_ :: IOError) -> False) (const True)
+    <$> try (Signals.signalProcess nullSignal (fromIntegral pid))
 
 modeOf :: FilePath -> IO FileMode
 modeOf path = (.&. 0o777) . fileMode <$> getFileStatus path
@@ -124,10 +127,10 @@ spec = do
 
   describe "programs" $ do
     pyIt "runs a program on a socket of its folder, with files for the user alone and variables" $ \p -> do
-      (folder, pid) <- withProgram (echo p) $ \r -> do
-        let place = programPlace r
-        programAddress r `shouldBe` UnixSocket (inFolder place "echo.sock")
-        answer (programAddress r) `shouldReturn` "s3cret|from-env\n"
+      (folder, pid) <- withProcess (echo p) $ \r -> do
+        let place = processPlace r
+        processAddress r `shouldBe` UnixSocket (inFolder place "echo.sock")
+        answer (processAddress r) `shouldReturn` "s3cret|from-env\n"
         modeOf place.folder `shouldReturn` 0o700
         modeOf (inFolder place "secret") `shouldReturn` 0o600
         (,) place.folder <$> pidOf r
@@ -136,7 +139,7 @@ spec = do
 
     pyIt "runs a program on a port of the loopback interface, ready when its output says so" $ \p -> do
       let onPort = (echo p) {listen = ListenOnLoopback, ready = ReadyOnLine "listening"}
-      withProgram onPort $ \r -> case programAddress r of
+      withProcess onPort $ \r -> case processAddress r of
         a@(TcpPort host port) -> do
           host `shouldBe` "127.0.0.1"
           port `shouldSatisfy` (> 0)
@@ -144,17 +147,17 @@ spec = do
         UnixSocket _ -> expectationFailure "Not a port"
 
     pyIt "waits for a probe of the caller" $ \p -> do
-      let probe = ReadyOnProbe "the server answers" (\r -> ("s3cret" `isPrefixOf`) <$> answer (programAddress r))
-      withProgram (echo p) {ready = probe} $ \r ->
-        answer (programAddress r) `shouldReturn` "s3cret|from-env\n"
+      let probe = ReadyOnProbe "the server answers" (\r -> ("s3cret" `isPrefixOf`) <$> answer (processAddress r))
+      withProcess (echo p) {ready = probe} $ \r ->
+        answer (processAddress r) `shouldReturn` "s3cret|from-env\n"
 
     pyIt "stops the program and removes its folder when the action throws" $ \p -> do
       seen <- newIORef Nothing
       let failing r = do
             pid <- pidOf r
-            writeIORef seen (Just (pid, (programPlace r).folder))
+            writeIORef seen (Just (pid, (processPlace r).folder))
             throwIO (userError "the test fails")
-      withProgram (echo p) failing `shouldThrow` (\(_ :: IOError) -> True)
+      withProcess (echo p) failing `shouldThrow` (\(_ :: IOError) -> True)
       readIORef seen >>= \case
         Just (pid, folder) -> do
           exists pid `shouldReturn` False
@@ -162,31 +165,31 @@ spec = do
         Nothing -> expectationFailure "The action did not run"
 
     pyIt "restarts a program, and starts it again after a crash, on the same address" $ \p -> do
-      withProgram (echo p) $ \r -> do
+      withProcess (echo p) $ \r -> do
         first <- pidOf r
-        restartProgram r
+        restartProcess r
         second <- pidOf r
         second `shouldNotBe` first
         exists first `shouldReturn` False
-        answer (programAddress r) `shouldReturn` "s3cret|from-env\n"
-        crashProgram r
+        answer (processAddress r) `shouldReturn` "s3cret|from-env\n"
+        killProcess r
         third <- pidOf r
         third `shouldNotBe` second
         exists second `shouldReturn` False
-        answer (programAddress r) `shouldReturn` "s3cret|from-env\n"
+        answer (processAddress r) `shouldReturn` "s3cret|from-env\n"
 
   describe "ports" $ do
     pyIt "starts a program again on another port when its port was taken" $ \p -> do
       let taken = (echo p) {listen = ListenOnLoopback, portTaken = isInfixOf "Address already in use"}
           twice = taken {arguments = \pl -> (echo p).arguments pl <> ["2"]}
-      withProgram twice $ \r -> do
-        readFile (inFolder (programPlace r) "tries") `shouldReturn` "3"
-        answer (programAddress r) `shouldReturn` "s3cret|from-env\n"
+      withProcess twice $ \r -> do
+        readFile (inFolder (processPlace r) "tries") `shouldReturn` "3"
+        answer (processAddress r) `shouldReturn` "s3cret|from-env\n"
 
     pyIt "gives up after five starts" $ \p -> do
       let taken = (echo p) {listen = ListenOnLoopback, portTaken = isInfixOf "Address already in use"}
           always = taken {arguments = \pl -> (echo p).arguments pl <> ["99"]}
-      withProgram always (\_ -> return ()) `shouldThrow` \case
+      withProcess always (\_ -> return ()) `shouldThrow` \case
         EndedEarly _ (ExitFailure 1) ls -> any ("Address already in use" `isInfixOf`) ls
         _ -> False
 
@@ -196,9 +199,9 @@ spec = do
       let actual = case words said of
             [_, v] -> v
             _ -> error ("Python says " <> said)
-      withProgram (echo p) {version = AskVersion ["--version"] actual} $ \r ->
-        answer (programAddress r) `shouldReturn` "s3cret|from-env\n"
-      withProgram (echo p) {version = AskVersion ["--version"] "2.7.1"} (\_ -> return ()) `shouldThrow` \case
+      withProcess (echo p) {version = AskVersion ["--version"] actual} $ \r ->
+        answer (processAddress r) `shouldReturn` "s3cret|from-env\n"
+      withProcess (echo p) {version = AskVersion ["--version"] "2.7.1"} (\_ -> return ()) `shouldThrow` \case
         WrongVersion _ path _ want -> path == p && want == "2.7.1"
         _ -> False
 
@@ -213,12 +216,12 @@ spec = do
   describe "failures" $ do
     pyIt "reports a program that ends before it is ready, with its output" $ \p -> do
       let bye = (echo p) {arguments = const ["-c", "print('bye'); import sys; sys.exit(3)"]}
-      withProgram bye (\_ -> return ()) `shouldThrow` \case
+      withProcess bye (\_ -> return ()) `shouldThrow` \case
         EndedEarly _ (ExitFailure 3) ls -> ls == ["bye"]
         _ -> False
 
     pyIt "gives up on a program that is never ready" $ \p ->
-      withProgram (echo p) {ready = ReadyOnLine "never", readyWithin = 1} (\_ -> return ()) `shouldThrow` \case
+      withProcess (echo p) {ready = ReadyOnLine "never", readyWithin = 1} (\_ -> return ()) `shouldThrow` \case
         NotReady _ 1 ls -> "listening" `elem` ls
         _ -> False
 
@@ -226,13 +229,13 @@ spec = do
       let bad = \case
             BadProgram _ _ -> True
             _ -> False
-      withProgram (program "relative" "python3" NoVersionCheck) (\_ -> return ()) `shouldThrow` bad
-      withProgram (program "Bad Name" "/bin/sh" NoVersionCheck) (\_ -> return ()) `shouldThrow` bad
-      withProgram (program "missing" "/nowhere/at/all" NoVersionCheck) (\_ -> return ()) `shouldThrow` bad
-      let slash = (program "slash" "/bin/sh" NoVersionCheck) {listen = ListenOnSocket "a/b"}
-      withProgram slash (\_ -> return ()) `shouldThrow` bad
-      let long = (program "long" "/bin/sh" NoVersionCheck) {listen = ListenOnSocket (replicate 100 'a')}
-      withProgram long (\_ -> return ()) `shouldThrow` bad
+      withProcess (process "relative" "python3" NoVersionCheck) (\_ -> return ()) `shouldThrow` bad
+      withProcess (process "Bad Name" "/bin/sh" NoVersionCheck) (\_ -> return ()) `shouldThrow` bad
+      withProcess (process "missing" "/nowhere/at/all" NoVersionCheck) (\_ -> return ()) `shouldThrow` bad
+      let slash = (process "slash" "/bin/sh" NoVersionCheck) {listen = ListenOnSocket "a/b"}
+      withProcess slash (\_ -> return ()) `shouldThrow` bad
+      let long = (process "long" "/bin/sh" NoVersionCheck) {listen = ListenOnSocket (replicate 100 'a')}
+      withProcess long (\_ -> return ()) `shouldThrow` bad
 
   describe "stale runs" $
     pyIt "kills what a dead run left behind, and nothing that has the number of a dead process now" $ \p -> do

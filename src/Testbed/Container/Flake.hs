@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Podman.Flake
+-- Module      : Testbed.Container.Flake
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -46,7 +46,7 @@
 -- volume. Nix's own locks keep its store sound under that, but the first
 -- mount of an empty volume, which copies the image's @\/nix@ into it, has no
 -- lock: two containers could both copy, each over the other. So a fetch
--- takes a lock of the machine for the volume ('Test.Podman.Run.withLock'),
+-- takes a lock of the machine for the volume ('Testbed.Container.Run.withLock'),
 -- and each process remembers what it has fetched: the first fetch of a
 -- program in a process runs Nix, and later ones in the same process run
 -- nothing. A fetch in a second process, after the lock, finds the program in
@@ -74,8 +74,8 @@
 -- * The flake must have a lock file that is up to date: it is mounted
 --   read-only, and Nix is told not to change the lock.
 -- * A fetch container that a killed run left running is not removed by the
---   next run, as pods are; it ends when Nix does.
-module Test.Podman.Flake
+--   next run, as groups are; it ends when Nix does.
+module Testbed.Container.Flake
   ( -- * Fetching
     realise,
     FlakeError (..),
@@ -97,9 +97,9 @@ import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
-import Test.Podman.Command (podmanStatus)
-import Test.Podman.Image (Builds (..), FlakeProgram (..), Image (..), ensureImage, flakeBase)
-import Test.Podman.Run (nextNumber, runLabel, runName, withLock)
+import Testbed.Container.Command (engineStatus)
+import Testbed.Container.Image (Builds (..), FlakeProgram (..), Image (..), ensureImage, flakeBase)
+import Testbed.Container.Run (nextNumber, runLabel, runName, withLock)
 
 -- | The image in which Nix fetches programs: the official image of Nix
 -- 2.36.0, pinned by the digest of its list of platforms.
@@ -108,12 +108,12 @@ nixImage =
   "docker.io/nixos/nix:2.36.0\
   \@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470"
 
--- | The named volume that holds the store of Nix: @podman-test-nix-@ and the
+-- | The named volume that holds the store of Nix: @testbed-nix-@ and the
 -- start of the digest of 'nixImage'. It holds a copy of the image's own
 -- Nix, so another image needs another volume: an old volume would hide the
 -- new image's Nix behind the old one.
 nixVolume :: String
-nixVolume = "podman-test-nix-" <> take 12 (drop 1 (dropWhile (/= ':') (dropWhile (/= '@') nixImage)))
+nixVolume = "testbed-nix-" <> take 12 (drop 1 (dropWhile (/= ':') (dropWhile (/= '@') nixImage)))
 
 -- | Where a folder that holds a flake is mounted in the fetch container.
 flakeMount :: FilePath
@@ -162,7 +162,7 @@ fetches = snd <$> readIORef fetched
 -- fetched into it if this process has not done so yet. Throws a
 -- t'FlakeError' if Nix fails or the program is not in the output.
 --
--- 'Test.Podman.withPod' calls this for every container whose image is a
+-- 'Testbed.Container.withGroup' calls this for every container whose image is a
 -- 'Flake'; call it first to pay for the fetch before the tests start.
 realise :: FlakeProgram -> IO FilePath
 realise p = do
@@ -188,13 +188,13 @@ fetch p = do
   _ <- ensureImage (Registry flakeBase)
   (ref, mount) <- reference p.flake
   n <- nextNumber
-  let name = "pt-" <> runName <> "-" <> show n <> "-fetch"
+  let name = "tb-" <> runName <> "-" <> show n <> "-fetch"
       args =
         ["run", "--rm", "--name", name, "--label", runLabel <> "=" <> runName, "--volume", nixVolume <> ":/nix"]
           <> mount
           <> [nixImage]
           <> nixBuild p (ref <> "#" <> p.attribute)
-  (code, out, err) <- podmanStatus 3600 args
+  (code, out, err) <- engineStatus 3600 args
   case code of
     ExitFailure _ -> throwIO (FetchFailed p (unlines (lastLines 15 err)))
     ExitSuccess -> do
@@ -202,7 +202,7 @@ fetch p = do
           candidates = [o </> p.program | o <- outs]
       -- ls prints the ones that exist, and complains of the others
       (_, found, _) <-
-        podmanStatus 120 $
+        engineStatus 120 $
           ["run", "--rm", "--network", "none", "--volume", nixVolume <> ":/nix:ro", flakeBase, "ls", "-1d"]
             <> candidates
       case filter (`elem` candidates) (lines found) of

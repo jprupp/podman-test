@@ -1,23 +1,23 @@
 -- |
--- Module      : Test.PodmanSpec
+-- Module      : Testbed.ContainerSpec
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Tests of the library against Podman: Redis, pinned by its digest, in pods
+-- Tests of the library against Podman: Redis, pinned by its digest, in groups
 -- reached through sockets of their own and through a published port;
--- two containers of a pod that talk on @localhost@; three pods at once;
--- containers that stop, pods that are never ready, stale runs, specs that
+-- two containers of a group that talk on @localhost@; three groups at once;
+-- containers that stop, groups that are never ready, stale runs, specs that
 -- cannot run, images built by several processes at once, and programs of
 -- the Nix flake in @test\/flake@, fetched into a volume and run on a small
 -- base image.
 --
--- The tests that need Podman are pending where 'podmanUsable' says that it
+-- The tests that need Podman are pending where 'engineUsable' says that it
 -- cannot run. Each group at the top is one thing, so that a tool that runs
 -- the groups in parallel processes, such as haskell-dev, may do so.
-module Test.PodmanSpec (spec) where
+module Testbed.ContainerSpec (spec) where
 
 import Control.Concurrent.Async (mapConcurrently, replicateConcurrently)
 import Control.Exception (bracket, try)
@@ -40,11 +40,11 @@ import System.FilePath ((</>))
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, setFileMode)
 import System.Posix.Types (FileMode)
 import Test.Hspec
-import Test.Podman
-import Test.Podman.Command (findPodman, machineFolders, podmanEnvironment, podmanStatus)
-import Test.Podman.Flake (fetches, realise)
-import Test.Podman.Image (ensureImage, imageReference)
-import Test.Podman.Run (baseFolder, privateFolder, removeStaleRuns, runFolder, runLabel)
+import Testbed.Container
+import Testbed.Container.Command (engineEnvironment, engineStatus, findEngine, machineFolders)
+import Testbed.Container.Flake (fetches, realise)
+import Testbed.Container.Image (ensureImage, imageReference)
+import Testbed.Container.Run (baseFolder, privateFolder, removeStaleRuns, runFolder, runLabel)
 
 -- | Redis, pinned by its digest.
 redisImage :: Image
@@ -61,7 +61,7 @@ redisTcp =
       memory = Just "128m"
     }
 
--- | A Redis that listens on a socket of its pod, open to everyone.
+-- | A Redis that listens on a socket of its group, open to everyone.
 redisNative :: ContainerSpec
 redisNative =
   redisTcp
@@ -79,21 +79,21 @@ redisNative =
       endpoints = [Native "redis"]
     }
 
--- | A pod of a Redis on a published port, with the default readiness of 'pod',
+-- | A group of a Redis on a published port, with the default readiness of 'group',
 -- which a published port refuses.
-published :: PodSpec
-published = pod "published" [redisTcp {endpoints = [Published "redis" 6379]}]
+published :: GroupSpec
+published = containerGroup "published" [redisTcp {endpoints = [Published "redis" 6379]}]
 
 -- | A program of the flake of the tests, in @test\/flake@, as the tests run
 -- from the root of the package.
 testFlake :: String -> FilePath -> FlakeProgram
 testFlake = flakeProgram "test/flake"
 
--- | socat, from the cache of nixpkgs, which must not be built here: a pod
+-- | socat, from the cache of nixpkgs, which must not be built here: a group
 -- of a name with socat on its socket @echo@, sending back what it is sent.
-echoPod :: String -> PodSpec
-echoPod n =
-  pod
+echoGroup :: String -> GroupSpec
+echoGroup n =
+  containerGroup
     n
     [ (container "socat" (Flake ((testFlake "socat" "bin/socat") {builds = BuildsRefused})))
         { command = ["UNIX-LISTEN:" <> socketInside "echo" <> ",fork,mode=777", "PIPE"],
@@ -113,22 +113,18 @@ ping a = bracket (connectTo a) close $ \s -> do
   sendAll s (C.pack "PING\r\n")
   C.unpack <$> recv s 64
 
--- | Whether Podman has a pod of this name.
-podExists :: String -> IO Bool
-podExists n = (\(code, _, _) -> code == ExitSuccess) <$> podmanStatus 60 ["pod", "exists", n]
-
--- | Whether Podman has a container of this name.
-containerExists :: String -> IO Bool
-containerExists n = (\(code, _, _) -> code == ExitSuccess) <$> podmanStatus 60 ["container", "exists", n]
+-- | Whether Podman has a group of this name.
+groupExists :: String -> IO Bool
+groupExists n = (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ["pod", "exists", n]
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
-  let podmanIt name test = it name $ either pendingWith (const test) usable
+  usable <- runIO engineUsable
+  let engineIt name test = it name $ either pendingWith (const test) usable
 
   describe "endpoints" $ do
-    podmanIt "publishes a TCP port on the loopback interface" $
-      withPod (published {ready = [LogLine "redis" "Ready to accept"]}) $ \p -> do
+    engineIt "publishes a TCP port on the loopback interface" $
+      withGroup (published {ready = [LogLine "redis" "Ready to accept"]}) $ \p -> do
         let a = address p "redis"
         case a of
           TcpPort host port -> do
@@ -137,20 +133,20 @@ spec = do
           UnixSocket _ -> expectationFailure "Not a port"
         ping a `shouldReturn` "+PONG\r\n"
 
-    podmanIt "reaches a published port once a probe of its own says so" $ do
+    engineIt "reaches a published port once a probe of its own says so" $ do
       let byProbe = published {ready = [Probe "redis answers" (\p -> (== "+PONG\r\n") <$> ping (address p "redis"))]}
-      withPod byProbe $ \p -> ping (address p "redis") `shouldReturn` "+PONG\r\n"
+      withGroup byProbe $ \p -> ping (address p "redis") `shouldReturn` "+PONG\r\n"
 
     it "refuses to wait for a published port with Accepts, and says what to use instead" $ do
       let refused = \case
             BadSpec why -> all (`isInfixOf` why) ["LogLine", "Succeeds", "Probe"]
             _ -> False
-      -- explicitly, and by the default readiness of pod
-      withPod (published {ready = [Accepts "redis"]}) (\_ -> return ()) `shouldThrow` refused
-      withPod published (\_ -> return ()) `shouldThrow` refused
+      -- explicitly, and by the default readiness of group
+      withGroup (published {ready = [Accepts "redis"]}) (\_ -> return ()) `shouldThrow` refused
+      withGroup published (\_ -> return ()) `shouldThrow` refused
 
-  describe "pods" $ do
-    podmanIt "lets the containers of a pod reach each other on localhost" $ do
+  describe "groups" $ do
+    engineIt "lets the containers of a group reach each other on localhost" $ do
       let client =
             (container "client" redisImage)
               { entrypoint = Just "sh",
@@ -158,15 +154,15 @@ spec = do
                 memory = Just "64m"
               }
           spec' =
-            (pod "pair" [redisTcp, client])
+            (containerGroup "pair" [redisTcp, client])
               { ready = [Succeeds "client" ["redis-cli", "-h", "127.0.0.1", "ping"]]
               }
-      withPod spec' $ \p ->
+      withGroup spec' $ \p ->
         exec p "client" ["redis-cli", "-h", "127.0.0.1", "ping"] `shouldReturn` "PONG"
 
-    -- two pods are enough to meet on a name or a socket; a third makes
+    -- two groups are enough to meet on a name or a socket; a third makes
     -- the one that starts between two others
-    podmanIt "runs three pods at once, each on its own socket, and removes each pod and its folder after" $ do
+    engineIt "runs three groups at once, each on its own socket, and removes each group and its folder after" $ do
       base <- baseFolder
       answers <- replicateConcurrently 3 . withContainer redisNative $ \p -> do
         let a = address p "redis"
@@ -174,70 +170,70 @@ spec = do
         case a of
           UnixSocket path -> do
             path `shouldSatisfy` (base `isPrefixOf`)
-            return (path, answer, podName p)
+            return (path, answer, groupName p)
           TcpPort _ _ -> fail "Not a socket"
       [answer | (_, answer, _) <- answers] `shouldBe` replicate 3 "+PONG\r\n"
       length (nub [path | (path, _, _) <- answers]) `shouldBe` 3
       forM_ answers $ \(path, _, name) -> do
-        podExists name `shouldReturn` False
+        groupExists name `shouldReturn` False
         doesDirectoryExist (takeFolder path) `shouldReturn` False
 
   describe "failures" $ do
-    podmanIt "stops waiting when a container stops, and removes the pod" $ do
+    engineIt "stops waiting when a container stops, and removes the group" $ do
       r <-
         try . withContainer redisNative {command = [], entrypoint = Just "false"} $
-          \p -> return (podName p)
+          \p -> return (groupName p)
       case r of
         Left (Stopped c) -> c `shouldSatisfy` ("-redis" `isSuffixOf'`)
         Left e -> expectationFailure ("Another error: " <> show e)
-        Right _ -> expectationFailure "The pod was ready"
+        Right _ -> expectationFailure "The group was ready"
 
-    podmanIt "gives up on a pod that is not ready in time" $ do
-      let never = (pod "never" [redisTcp]) {ready = [LogLine "redis" "no such line"], readyWithin = 2}
-      withPod never (\_ -> return ()) `shouldThrow` \case
+    engineIt "gives up on a group that is not ready in time" $ do
+      let never = (containerGroup "never" [redisTcp]) {ready = [LogLine "redis" "no such line"], readyWithin = 2}
+      withGroup never (\_ -> return ()) `shouldThrow` \case
         NotReady _ what -> "no such line" `isInfixOf` what
         _ -> False
 
     it "refuses a spec that cannot run" $ do
-      let bad = pod "bad" [redisNative, redisNative]
-      withPod bad (\_ -> return ()) `shouldThrow` \case
+      let bad = containerGroup "bad" [redisNative, redisNative]
+      withGroup bad (\_ -> return ()) `shouldThrow` \case
         BadSpec _ -> True
         _ -> False
-      withPod (pod "Bad Name" [redisNative]) (\_ -> return ()) `shouldThrow` \case
+      withGroup (containerGroup "Bad Name" [redisNative]) (\_ -> return ()) `shouldThrow` \case
         BadSpec _ -> True
         _ -> False
 
-    podmanIt "refuses a socket whose path is too long for Linux" $ do
+    engineIt "refuses a socket whose path is too long for Linux" $ do
       let long = redisNative {endpoints = [Native (replicate 100 'a')]}
       withContainer long (\_ -> return ()) `shouldThrow` \case
         BadSpec _ -> True
         _ -> False
 
   describe "flakes" $ do
-    podmanIt "fetches a program of a flake from the cache of nixpkgs, and runs it from its socket" $
-      withPod (echoPod "flake") $ \p -> do
+    engineIt "fetches a program of a flake from the cache of nixpkgs, and runs it from its socket" $
+      withGroup (echoGroup "flake") $ \p -> do
         echo (address p "echo") "ping" `shouldReturn` "ping"
         path <- realise ((testFlake "socat" "bin/socat") {builds = BuildsRefused})
         path `shouldSatisfy` isPrefixOf "/nix/store/"
         path `shouldSatisfy` isSuffixOf' "/bin/socat"
 
-    podmanIt "starts two pods at once from one fetch" $ do
+    engineIt "starts two groups at once from one fetch" $ do
       fetchedBefore <- fetches
       answers <-
         mapConcurrently
-          (\n -> withPod (echoPod n) $ \p -> echo (address p "echo") n)
+          (\n -> withGroup (echoGroup n) $ \p -> echo (address p "echo") n)
           ["flake-a", "flake-b"]
       answers `shouldBe` ["flake-a", "flake-b"]
       fetchedAfter <- fetches
       -- none if an earlier test of this process fetched socat already
       (fetchedAfter - fetchedBefore) `shouldSatisfy` (<= 1)
 
-    podmanIt "builds a program that no cache has when building is allowed" $ do
+    engineIt "builds a program that no cache has when building is allowed" $ do
       let built =
-            (pod "built" [container "script" (Flake (testFlake "uncached" "bin/podman-test-uncached"))])
+            (containerGroup "built" [container "script" (Flake (testFlake "uncached" "bin/testbed-uncached"))])
               { ready = [LogLine "script" "built here"]
               }
-      withPod built $ \p -> logs p "script" >>= (`shouldContain` "built here")
+      withGroup built $ \p -> logs p "script" >>= (`shouldContain` "built here")
 
     it "refuses an entry point for a program of a flake" $ do
       let bad = (container "socat" (Flake (testFlake "socat" "bin/socat"))) {entrypoint = Just "/bin/sh"}
@@ -246,23 +242,23 @@ spec = do
         _ -> False
 
   describe "flake builds refused" $
-    podmanIt "fails at once when building is refused and no cache has the program" $ do
-      let refused = (testFlake "refused" "bin/podman-test-refused") {builds = BuildsRefused}
+    engineIt "fails at once when building is refused and no cache has the program" $ do
+      let refused = (testFlake "refused" "bin/testbed-refused") {builds = BuildsRefused}
       withContainer (container "refused" (Flake refused)) (const (return ())) `shouldThrow` \case
         FetchFailed _ err -> "local builds are disabled" `isInfixOf` err
         _ -> False
 
   describe "stale runs" $
-    podmanIt "removes the pods and folders of runs that died, and nothing of one that runs" $ do
+    engineIt "removes the groups and folders of runs that died, and nothing of one that runs" $ do
       let dead = "999999999-1"
-          stale = "pt-" <> dead <> "-1-stale"
-      void $ podmanStatus 60 ["pod", "rm", "--force", stale]
-      void $ podmanStatus 60 ["pod", "create", "--name", stale, "--label", runLabel <> "=" <> dead]
+          stale = "tb-" <> dead <> "-1-stale"
+      void $ engineStatus 60 ["pod", "rm", "--force", stale]
+      void $ engineStatus 60 ["pod", "create", "--name", stale, "--label", runLabel <> "=" <> dead]
       base <- baseFolder
       createDirectoryIfMissing True (base </> dead </> "1")
       mine <- runFolder
       removeStaleRuns
-      podExists stale `shouldReturn` False
+      groupExists stale `shouldReturn` False
       doesPathExist (base </> dead) `shouldReturn` False
       doesDirectoryExist mine `shouldReturn` True
 
@@ -290,7 +286,7 @@ spec = do
       writeFile file ""
       privateFolder file `shouldThrow` \(UnsafeFolder _ why) -> "not a folder" `isInfixOf` why
 
-    podmanIt "refuses a folder of another user" $ do
+    engineIt "refuses a folder of another user" $ do
       -- root of a container is the user of the tests; another user of the
       -- container is a subordinate ID on the host, so a folder that root of
       -- the container gives to one belongs to another user of the machine
@@ -298,7 +294,7 @@ spec = do
       createDirectoryIfMissing True sandbox
       ref <- ensureImage redisImage
       let script = "mkdir -p /x/theirs && chown 999:999 /x/theirs"
-      void $ podman ["run", "--rm", "--volume", sandbox <> ":/x:z", "--entrypoint", "sh", ref, "-c", script]
+      void $ engine ["run", "--rm", "--volume", sandbox <> ":/x:z", "--entrypoint", "sh", ref, "-c", script]
       privateFolder (sandbox </> "theirs") `shouldThrow` \(UnsafeFolder _ why) -> "another user" `isInfixOf` why
 
   describe "images" $ do
@@ -309,18 +305,18 @@ spec = do
       imageReference (Built recipe {files = [("a", C.pack "b")]}) `shouldNotBe` ref
       imageReference (Built recipe) `shouldBe` ref
 
-    podmanIt "builds an image once for several builds at once, and runs it" $ do
+    engineIt "builds an image once for several builds at once, and runs it" $ do
       let base = case redisImage of
             Registry r -> r
             _ -> error "not a registry image"
           recipe =
             ImageSpec
-              { name = "podman-test-spec",
+              { name = "testbed-spec",
                 containerfile = C.pack ("FROM " <> base <> "\nCOPY hello.txt /hello.txt\n"),
                 files = [("hello.txt", C.pack "hello")]
               }
           image = Built recipe
-      void $ podmanStatus 60 ["image", "rm", "--force", imageReference image]
+      void $ engineStatus 60 ["image", "rm", "--force", imageReference image]
       let reader =
             (container "reader" image)
               { entrypoint = Just "sh",
@@ -339,7 +335,7 @@ spec = do
               ("LD_PRELOAD", "z"),
               ("HOME", "/h")
             ]
-          adjusted = podmanEnvironment environment
+          adjusted = engineEnvironment environment
       lookup "LD_LIBRARY_PATH" adjusted `shouldBe` Nothing
       lookup "LD_PRELOAD" adjusted `shouldBe` Nothing
       lookup "HOME" adjusted `shouldBe` Just "/h"
@@ -347,29 +343,29 @@ spec = do
       take 2 folders `shouldBe` ["/nix/store/x/bin", "/usr/bin"]
       filter (`elem` machineFolders) folders `shouldMatchList` machineFolders
 
-    podmanIt "finds the podman of the machine when the PATH has none, as in a pure shell of Nix" $ do
+    engineIt "finds the podman of the machine when the PATH has none, as in a pure shell of Nix" $ do
       let installed = ["/usr/bin/podman", "/usr/local/bin/podman", "/run/current-system/sw/bin/podman"]
       machine <- filterM doesFileExist installed
       case machine of
         [] -> pendingWith "this machine has no podman in its usual folders"
-        p : _ -> findPodman [("PATH", "/nix/store/none/bin")] `shouldReturn` Right p
+        p : _ -> findEngine [("PATH", "/nix/store/none/bin")] `shouldReturn` Right p
 
-    it "takes the podman that PODMAN_TEST_PODMAN names, and refuses one that cannot run" $ do
+    it "takes the podman that TESTBED_ENGINE names, and refuses one that cannot run" $ do
       sandbox <- (</> "which-test") <$> runFolder
       createDirectoryIfMissing True sandbox
       let fake = sandbox </> "my-podman"
           missing = sandbox </> "no-podman"
       writeFile fake "#!/bin/sh\n"
       setFileMode fake 0o755
-      findPodman [("PODMAN_TEST_PODMAN", fake), ("PATH", "/nowhere")] `shouldReturn` Right fake
-      findPodman [("PODMAN_TEST_PODMAN", missing)] >>= \case
+      findEngine [("TESTBED_ENGINE", fake), ("PATH", "/nowhere")] `shouldReturn` Right fake
+      findEngine [("TESTBED_ENGINE", missing)] >>= \case
         Left why -> why `shouldSatisfy` isInfixOf missing
         Right p -> expectationFailure ("Took " <> p)
 
-  describe "podmanUsable" $
-    it "says why it cannot run when PODMAN_TEST_SKIP is set" $
+  describe "engineUsable" $
+    it "says why it cannot run when TESTBED_NO_CONTAINERS is set" $
       withSkip $
-        podmanUsable `shouldReturn` Left "PODMAN_TEST_SKIP is set"
+        engineUsable `shouldReturn` Left "TESTBED_NO_CONTAINERS is set"
   where
     splitOn c xs = case break (== c) xs of
       (a, _ : rest) -> a : splitOn c rest
@@ -378,4 +374,4 @@ spec = do
     modeOf path = (.&. 0o777) . fileMode <$> getFileStatus path
     takeFolder = reverse . drop 1 . dropWhile (/= '/') . reverse
     isSuffixOf' s x = reverse s `isPrefixOf` reverse x
-    withSkip act = bracket (setEnv "PODMAN_TEST_SKIP" "1") (const (unsetEnv "PODMAN_TEST_SKIP")) (const act)
+    withSkip act = bracket (setEnv "TESTBED_NO_CONTAINERS" "1") (const (unsetEnv "TESTBED_NO_CONTAINERS")) (const act)

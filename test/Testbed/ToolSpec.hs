@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.ToolSpec
+-- Module      : Testbed.ToolSpec
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -7,11 +7,11 @@
 -- Portability : Linux
 --
 -- Tests of 'runTool' with @cat@, @touch@ and @sleep@ of coreutils, under both
--- back ends: as plain processes, from the programs of the machine, and in
+-- runners: as plain processes, from the programs of the machine, and in
 -- Podman, from coreutils of the flake in @test\/flake@, which the cache of
--- nixpkgs has. The tests of Podman are pending where 'podmanUsable' says
+-- nixpkgs has. The tests of Podman are pending where 'engineUsable' says
 -- that it cannot run; the others need no Podman.
-module Test.ToolSpec (spec) where
+module Testbed.ToolSpec (spec) where
 
 import Control.Exception (bracket)
 import Data.List (isInfixOf)
@@ -19,13 +19,13 @@ import Data.Map.Strict qualified as Map
 import System.Directory (createDirectory, doesFileExist, findExecutable, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import Test.Backend (Backend (..), BackendError (..))
 import Test.Hspec
-import Test.Podman (podmanUsable)
-import Test.Podman.Command (PodmanError (..))
-import Test.Podman.Image (Builds (..), FlakeProgram (..), flakeProgram)
-import Test.Podman.Run (nextNumber, runFolder)
-import Test.Tool
+import Testbed (Runner (..), RunnerError (..))
+import Testbed.Container (engineUsable)
+import Testbed.Container.Command (EngineError (..))
+import Testbed.Container.Image (Builds (..), FlakeProgram (..), flakeProgram)
+import Testbed.Container.Run (nextNumber, runFolder)
+import Testbed.Tool
 
 -- | A tool of coreutils, in its variable and in the flake of the tests,
 -- which the cache of nixpkgs has, so that Nix must not build it.
@@ -50,15 +50,15 @@ withInput act = bracket make removeDirectoryRecursive $ \dir ->
 
 -- | The plain processes of the programs of the machine, or why there are
 -- none.
-onMachine :: IO (Either String Backend)
+onMachine :: IO (Either String Runner)
 onMachine = do
   found <- mapM (\n -> fmap ((,) ("TEST_TOOL_" <> n)) <$> findExecutable n) ["cat", "touch", "sleep"]
   return $ case sequence found of
     Nothing -> Left "this machine has no cat, touch and sleep in its PATH"
     Just paths -> Right (Processes (Map.fromList paths))
 
--- | What every back end does the same, whichever it is.
-sharedTests :: Backend -> Spec
+-- | What every runner does the same, whichever it is.
+sharedTests :: Runner -> Spec
 sharedTests b = do
   it "gives the output of a tool on a file of the folder, named by its path" $ do
     withInput $ \dir -> runTool b (coreutil "cat") [dir </> "input.txt"] dir `shouldReturn` (ExitSuccess, "hello", "")
@@ -92,7 +92,7 @@ spec = do
             runTool (Processes Map.empty) (coreutil "cat") [] dir `shouldThrow` (== Unnamed "TEST_TOOL_cat")
 
   describe "runTool in Podman" $ do
-    usable <- runIO podmanUsable
+    usable <- runIO engineUsable
     case usable of
       Left why -> it "needs Podman" (pendingWith why)
       Right () -> do
@@ -114,5 +114,5 @@ spec = do
         it "gives up on a tool that does not end in time" $
           withInput $ \dir ->
             runTool Containers ((coreutil "sleep") {within = 1}) ["2"] dir `shouldThrow` \case
-              PodmanTimedOut _ 1 -> True
+              EngineTimedOut _ 1 -> True
               _ -> False

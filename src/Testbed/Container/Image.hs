@@ -1,5 +1,5 @@
 -- |
--- Module      : Test.Podman.Image
+-- Module      : Testbed.Container.Image
 -- Copyright   : (c) 2026 JP Rupp
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -8,7 +8,7 @@
 --
 -- The images that containers run: one of a registry, one built from a
 -- recipe that the tests carry, or a small base image that runs a program of
--- a Nix flake ("Test.Podman.Flake").
+-- a Nix flake ("Testbed.Container.Flake").
 --
 -- = Pinned, so that a test means the same thing every time
 --
@@ -27,10 +27,10 @@
 --
 -- Eight test processes that start together would pull the same image eight
 -- times, or build it eight times, each with a fresh layer cache. So pulling
--- and building take a lock of the machine for the image ("Test.Podman.Run"),
+-- and building take a lock of the machine for the image ("Testbed.Container.Run"),
 -- and look again whether the image is there once they have it: the first
 -- process does the work, and the others find it done.
-module Test.Podman.Image
+module Testbed.Container.Image
   ( Image (..),
     ImageSpec (..),
     FlakeProgram (..),
@@ -53,8 +53,8 @@ import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
-import Test.Podman.Command (podmanStatus, podmanWithin)
-import Test.Podman.Run (nextNumber, runFolder, withLock)
+import Testbed.Container.Command (engineStatus, engineWithin)
+import Testbed.Container.Run (nextNumber, runFolder, withLock)
 
 -- | The image of a container.
 data Image
@@ -67,7 +67,7 @@ data Image
   | -- | an image built from a recipe
     Built !ImageSpec
   | -- | a program of a Nix flake, run on 'flakeBase' from a volume of Nix
-    -- that "Test.Podman.Flake" fills: the way to name a program that the
+    -- that "Testbed.Container.Flake" fills: the way to name a program that the
     -- tests also run without Podman, under Nix
     Flake !FlakeProgram
   deriving (Eq, Show)
@@ -133,7 +133,7 @@ flakeProgram flake attribute program =
 
 -- | The image that runs every 'Flake' program: BusyBox, pinned by its
 -- digest. The program and every library it uses come from the volume of
--- Nix, so the base needs nothing but a shell for 'Test.Podman.exec'. A small
+-- Nix, so the base needs nothing but a shell for 'Testbed.Container.exec'. A small
 -- base starts faster than the image of Nix, and is a few MB, not hundreds, on
 -- a machine that only runs programs.
 flakeBase :: String
@@ -162,7 +162,7 @@ imageReference (Built spec) = "localhost/" <> map clean spec.name <> ":" <> take
 -- | Make sure that Podman has the image, pulling or building it if it does
 -- not, and give its reference. One process of the machine does the work
 -- while the others wait for it. For a 'Flake' program this is 'flakeBase'
--- alone: the program is fetched by "Test.Podman.Flake".
+-- alone: the program is fetched by "Testbed.Container.Flake".
 ensureImage :: Image -> IO String
 ensureImage image = do
   let ref = imageReference image
@@ -172,10 +172,10 @@ ensureImage image = do
     again <- exists ref
     unless again $ case image of
       Built spec -> build ref spec
-      _ -> () <$ podmanWithin 1800 ["pull", "--quiet", ref]
+      _ -> () <$ engineWithin 1800 ["pull", "--quiet", ref]
   return ref
   where
-    exists ref = (\(code, _, _) -> code == ExitSuccess) <$> podmanStatus 60 ["image", "exists", ref]
+    exists ref = (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ["image", "exists", ref]
     lockName ref = "image-" <> take 32 (concatMap (\w -> showHex w "") (B.unpack (SHA256.hash (C.pack ref))))
 
 -- | Build an image from its recipe, in a context folder of its own in the
@@ -190,5 +190,5 @@ build ref spec = do
     forM_ spec.files $ \(path, bytes) -> do
       createDirectoryIfMissing True (takeDirectory (dir </> path))
       B.writeFile (dir </> path) bytes
-    _ <- podmanWithin 1800 ["build", "--quiet", "--layers", "--tag", ref, "--file", dir </> "Containerfile", dir]
+    _ <- engineWithin 1800 ["build", "--quiet", "--layers", "--tag", ref, "--file", dir </> "Containerfile", dir]
     return ()
