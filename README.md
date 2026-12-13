@@ -6,8 +6,8 @@
 A test bed for Haskell test suites: it runs the external programs that a test
 needs, such as a database, a cache or a node, for as long as the test does, and
 the test reaches them through Unix sockets. A program runs as a plain process,
-from its path in the Nix store, or in a rootless container; Podman is the one
-container engine for now. It is plain `IO`, in the shape of `bracket`, so it
+from its path in the Nix store, or in a container of Podman or Docker. It is
+plain `IO`, in the shape of `bracket`, so it
 works with any test framework.
 
 Who reads this: authors of Haskell test suites. Start with
@@ -20,10 +20,12 @@ Who reads this: authors of Haskell test suites. Start with
 
 A test that talks to a real service finds what a mock cannot: the protocol as
 the service speaks it, its errors, its timing. A container gives every machine
-the same service. But a test needs more than `podman run`, and this library
+the same service. But a test needs more than `podman run` or `docker run`, and
+this library
 adds it:
 
-- **Clean-up.** A group of containers (a Podman pod) is removed when its action ends, however it ends. A run
+- **Clean-up.** A group of containers (a Podman pod, or containers of Docker that share a network) is
+  removed when its action ends, however it ends. A run
   that is killed leaves its groups to the next run, which removes them: no helper
   container is left to watch.
 - **No collisions.** Each group has a folder of its own, mounted into its
@@ -39,13 +41,14 @@ adds it:
   from a recipe (tagged by its hash). Concurrent processes fetch or build each
   once.
 - **Safe defaults.** A container may use 512 MiB unless you say otherwise, and
-  every call to Podman has a deadline.
+  every call to the engine has a deadline.
 
 [testcontainers](https://hackage.haskell.org/package/testcontainers) does much
-of this for Docker. This library is for rootless Podman, with Unix sockets in
-place of ports.
+of this for Docker. This library prefers rootless Podman, takes Docker where
+there is no Podman, and uses Unix sockets in place of ports: see
+[Choosing the engine](#choosing-the-engine).
 
-Under Nix there is no Podman in the build sandbox. There the library starts the
+Under Nix there is no container engine in the build sandbox. There the library starts the
 program as a plain process, from its path in the Nix store, with the same care,
 and one test runs either way: see [Plain processes](#plain-processes) and
 [Choosing the runner](#choosing-the-runner).
@@ -64,6 +67,7 @@ and one test runs either way: see [Plain processes](#plain-processes) and
 - [A program run once](#a-program-run-once)
 - [With hspec](#with-hspec)
 - [Requirements and limits](#requirements-and-limits)
+  - [Choosing the engine](#choosing-the-engine)
 - [Troubleshooting](#troubleshooting)
 - [Module overview](#module-overview)
 - [Development](#development)
@@ -90,7 +94,8 @@ tests:
       - testbed
 ```
 
-It needs Podman 4 or later, rootless, on Linux: see
+It needs Podman 4 or later, rootless, or Docker, on Linux: see
+[Choosing the engine](#choosing-the-engine) and
 [Requirements and limits](#requirements-and-limits).
 
 ## Quick start
@@ -121,7 +126,7 @@ main = withContainer redis $ \p ->
     recv s 64 >>= C.putStrLn
 ```
 
-It prints `+PONG`. `withContainer` pulls the image if Podman lacks it, starts
+It prints `+PONG`. `withContainer` pulls the image if the engine lacks it, starts
 the container, waits until the socket accepts connections, runs the action, and
 removes the container, whatever the action does. In a real test, name a flake
 program or pin the image by its digest: see
@@ -135,7 +140,7 @@ An endpoint is how a test reaches a service, and its name names its socket.
 | Endpoint | The service | The test reaches it at |
 | --- | --- | --- |
 | `Native "db"` | listens on the socket `socketInside "db"`, which is `/testbed/db.sock` | `UnixSocket` in the folder of the group |
-| `Published "db" 5432` | listens on TCP port 5432 | `TcpPort "127.0.0.1"` and a port that Podman picked |
+| `Published "db" 5432` | listens on TCP port 5432 | `TcpPort "127.0.0.1"` and a port that the engine picked |
 
 `connectTo` opens a socket to an `Address`, and `sockAddr` gives it as a
 `SockAddr` of the `network` package. A client that takes the path of a Unix
@@ -147,7 +152,7 @@ runs as in its container, which is not the user of the tests, so it must make
 it open to everyone, as Redis does with `--unixsocketperm 777`.
 
 **Published** is for services that only listen on TCP and for clients that only
-take a host and a port. The group then has a network. Podman publishes the port
+take a host and a port. The group then has a network. The engine publishes the port
 on `127.0.0.1`, on a port it picks, and `address` says which. The group must say
 how it is ready, with `LogLine`, `Succeeds` or `Probe`: see
 [Readiness](#readiness).
@@ -172,7 +177,9 @@ pair =
 `exec p "client" [...]` runs a command in a container of the group and returns
 what it printed; `logs p "server"` returns the log of one. Unless you set
 `outgoing = True`, a group whose endpoints are all sockets has no network beyond
-itself, so a test cannot reach the Internet by mistake.
+itself, so a test cannot reach the Internet by mistake. Under Docker, the first
+container holds the network of the group, so it must run as long as the others:
+see [Choosing the engine](#choosing-the-engine).
 
 ## Readiness
 
@@ -184,7 +191,7 @@ with `BadSpec` otherwise.
 
 | Readiness | Holds when |
 | --- | --- |
-| `Accepts "db"` | the `Native` endpoint accepts a connection. Refused for a `Published` endpoint: Podman's port forwarder accepts a connection at once, before the service listens, so a connection proves nothing |
+| `Accepts "db"` | the `Native` endpoint accepts a connection. Refused for a `Published` endpoint: the engine's port forwarder accepts a connection at once, before the service listens, so a connection proves nothing |
 | `LogLine "db" "ready to accept"` | the log of the container has the text |
 | `Succeeds "db" ["pg_isready"]` | the command succeeds in the container |
 | `Probe "the schema is loaded" check` | `check :: Group -> IO Bool` says so |
@@ -203,7 +210,7 @@ A container runs one of three things:
 3. **An image built from a Containerfile** (`Built`), tagged by the hash of its
    recipe.
 
-Only Podman is needed; the machine need not have Nix.
+Only Podman or Docker is needed; the machine need not have Nix.
 
 ### A program of a flake
 
@@ -246,7 +253,7 @@ compiling for an hour.
 
 **Costs.** The Nix image is pulled once. The volume holds a copy of the image's
 own `/nix`, the flake's inputs and the programs. The network is needed on the
-first run only. `podman volume rm` gives the space back; the next run fills the
+first run only. `podman volume rm` (or `docker volume rm`) gives the space back; the next run fills the
 volume again.
 
 **Limits.** A folder is fetched as a `path:` flake, with all its files, so keep
@@ -276,14 +283,14 @@ nodeImage =
 
 An image the machine already has is named like one of a registry:
 `Registry "localhost/NAME:TAG"`. Nothing is pulled. If it is missing, the pull
-fails and so does the group; check with `podman image exists` first to skip the
+fails and so does the group; check with `podman image exists` (or `docker image inspect`) first to skip the
 tests instead.
 
 A built image is tagged `localhost/NAME:HASH`, with a hash of the recipe and its
 files: a changed recipe is a new image, and an old branch still finds its own.
 Pulling and building take a lock of the machine, so processes that start
 together wait for the first. The library never removes images;
-`podman image prune` does.
+`podman image prune` (or `docker image prune`) does.
 
 ## Parallel runs and clean-up
 
@@ -307,8 +314,8 @@ their folders. Nothing of a run whose process still exists is ever removed.
 
 `Testbed.Process` runs a program as a plain process for as long as an action, as
 `withGroup` runs a group. It is the runner for the sandbox of a Nix build, which
-has the program among its inputs but no Podman. It imports nothing about
-Podman.
+has the program among its inputs but no container engine. It imports nothing
+about containers.
 
 ```haskell
 import Testbed.Address (connectTo)
@@ -373,9 +380,9 @@ development shell.
 | The variables | The runner |
 | --- | --- |
 | all set | plain processes, from those paths |
-| none set | groups of containers, in Podman |
+| none set | groups of containers, in Podman or Docker |
 | some set | an error that names which are set and which are not |
-| none set, and Podman cannot run | an error that says why: never a skip |
+| none set, and no engine can run | an error that says why: never a skip |
 
 ```haskell
 import Testbed
@@ -423,7 +430,7 @@ spec = do
 | The runner | How the program runs |
 | --- | --- |
 | plain processes | the absolute path in the variable, as a process in the folder |
-| Podman | the program of the flake, fetched once, with `podman run --rm` on the small base image: the volume of Nix read-only on `/nix`, no network, and the folder read-only at the same path inside, which is also the working folder |
+| containers | the program of the flake, fetched once, with `podman run --rm` (or `docker run --rm`, as your user) on the small base image: the volume of Nix read-only on `/nix`, no network, and the folder read-only at the same path inside, which is also the working folder |
 
 The folder is at the same path in both, so arguments that name its files mean
 the same. It is read-only in a container: a tool puts its answer on its
@@ -433,7 +440,7 @@ throws `ToolTimedOut`, or `EngineTimedOut` in a container.
 
 ## With hspec
 
-`engineUsable` says whether Podman can run here, and why not, so that a machine
+`engineUsable` says whether a container engine can run here, and why not, so that a machine
 without it runs the other tests and reports what it left out:
 
 ```haskell
@@ -456,16 +463,20 @@ aroundAll (withContainer redis) $
 
 ## Requirements and limits
 
-- **Podman 4 or later, rootless, on Linux.** The user needs subordinate IDs
-  (`/etc/subuid` and `/etc/subgid`), as every rootless Podman does.
+- **Podman 4 or later, rootless, or Docker, on Linux.** Rootless Podman needs
+  subordinate IDs for the user (`/etc/subuid` and `/etc/subgid`); Docker needs
+  a daemon that the user may reach, as a member of the `docker` group.
 - **SELinux** is fine: the folder of sockets is mounted with the shared label.
 - **Nix builds** use plain processes: see [Plain processes](#plain-processes).
 - **Programs of flakes** need the network on their first run, and room for the
   volume of Nix: see [A program of a flake](#a-program-of-a-flake).
-- **macOS**: Podman runs its containers in a virtual machine, whose shared
-  folders do not carry sockets. Use `Published` endpoints there.
+- **macOS**: both engines run their containers in a virtual machine, whose
+  shared folders do not carry sockets. Use `Published` endpoints there.
 - **Permissions.** Rootless Podman maps root of a container to you, and its
-  other users to subordinate IDs that are not you. A native socket is made by
+  other users to subordinate IDs that are not you. Docker runs the containers
+  of groups and tools as you (`--user UID:GID`), since its root is the root of
+  the machine; give `options = ["--user", "root"]` to an image that must start
+  as root. A native socket is made by
   the service as its own user, so it must be open to everyone, and so is the
   folder of each group. Other users of the machine are kept out by the base
   folder above them all, which is yours alone: made with no access for anyone
@@ -473,7 +484,7 @@ aroundAll (withContainer redis) $
   is a link. That matters for `/tmp/testbed-UID` and for `TESTBED_CONTAINER_DIR`;
   the default, under `$XDG_RUNTIME_DIR`, is private already.
 - **Services without passwords.** A port of `127.0.0.1` can be reached by any
-  user of the machine, whether Podman publishes it or a plain process listens
+  user of the machine, whether the engine publishes it or a plain process listens
   on it. Give each service that has authentication a random password of its
   own, in a variable or a file, never on a command line. A service with no
   authentication has no such protection: prefer a socket for it.
@@ -481,25 +492,49 @@ aroundAll (withContainer redis) $
   a long endpoint name can still pass the limit; the library says so before it
   starts anything.
 
-### Podman inside a `stack --nix` shell
+### Choosing the engine
+
+`TESTBED_ENGINE=podman` or `TESTBED_ENGINE=docker` chooses the engine, and the
+run fails, saying why, if that one cannot run. Without the variable, Podman is
+taken if it can run, and Docker otherwise; if neither can, the error says why
+for each. An engine can run when its program is found and its `info` command
+succeeds. Rootless Podman comes first: it needs no daemon and no root.
+`whichEngine` says which engine a run uses, and `enginePath` where its program
+is.
+
+What differs under Docker, which has no pods:
+
+- **Groups.** The first container of a group holds the group's network and
+  publishes its ports; the others join it (`--network container:FIRST`), so they
+  share `localhost` as in a pod. They start only while the first runs and lose
+  their network if it stops, so put the service that runs longest first. Each
+  container carries the label `testbed.group`, by which the group is removed.
+- **Users.** Containers of groups and tools run as you, as said under
+  [Requirements and limits](#requirements-and-limits).
+- **Clean-up of dead runs** removes their containers, found by the label
+  `testbed.run`, fetch containers included.
+
+### The engine inside a `stack --nix` shell
 
 `stack --nix` builds and tests in a pure Nix shell: it keeps the files of the
-machine, but leaves only packages of Nix on the `PATH`. The machine's Podman is
+machine, but leaves only packages of Nix on the `PATH`. The machine's engine is
 the one to use there: rootless Podman needs the setuid programs `newuidmap` and
 `newgidmap`, and nothing in the store of Nix can be setuid. So the library
-looks for `podman` on the `PATH`, then in `/usr/bin`, `/usr/local/bin` and
-NixOS's `/run/current-system/sw/bin`; `TESTBED_ENGINE` names another. It
-runs Podman with the folders of the machine at the end of its `PATH` (NixOS's
+looks for `podman` or `docker` on the `PATH`, then in `/usr/bin`,
+`/usr/local/bin` and NixOS's `/run/current-system/sw/bin`. It
+runs the engine with the folders of the machine at the end of its `PATH` (NixOS's
 `/run/wrappers/bin` first) and without `LD_LIBRARY_PATH` and `LD_PRELOAD`, so a
 program of the machine does not load the libraries of the shell. Nothing has to
-change in `stack.yaml`. `enginePath` says which Podman a run uses.
+change in `stack.yaml`.
 
 ## Troubleshooting
 
-- **`podman is not on the PATH, nor in …`**: there is no Podman where the
-  library looks. Install it, or name it with `TESTBED_ENGINE`.
+- **`podman is not on the PATH, nor in …`** (or `docker`): there is no such
+  engine where the library looks. Install one, or put it on the `PATH`.
 - **`podman info failed`**: rootless Podman is not set up for the user. Run
   `podman info` to see why.
+- **`docker info failed`**: the Docker daemon is not running, or the user may
+  not reach it. Run `docker info` to see why.
 - **A group is not ready**: the logs of its containers are on the standard error.
   `readyWithin` gives a slow service more time.
 - **Connection refused on a `Native` socket**: the service made it for its own
@@ -513,13 +548,15 @@ change in `stack.yaml`. `enginePath` says which Podman a run uses.
   `nixConfig`, or allow building.
 - **What a run left behind**: `podman pod ps --filter label=testbed.run`,
   and `podman ps -a --filter label=testbed.run` for the standalone
-  containers of fetches and tools.
+  containers of fetches and tools; under Docker,
+  `docker ps -a --filter label=testbed.run`.
 - **`WrongVersion`**: the program is not the build your tests expect. Under
   Nix, the flake's input changed; elsewhere, the variable names another file.
 - **`SomeSet`**: a shell sets some of the variables of the programs and not the
   others. Set all of them, or none.
-- **`NoRunner`**: no variable is set and Podman cannot run. Run the tests under
-  the flake (`nix build`, or `nix develop`), or set up Podman.
+- **`NoRunner`**: no variable is set and no container engine can run. Run the
+  tests under the flake (`nix build`, or `nix develop`), or set up Podman or
+  Docker.
 
 ## Module overview
 
@@ -529,7 +566,7 @@ change in `stack.yaml`. `enginePath` says which Podman a run uses.
 | `Testbed.Container.Image` | images of a registry, built images and programs of flakes, pulled or built once |
 | `Testbed.Container.Flake` | programs of flakes, fetched once into the volume of Nix |
 | `Testbed.Container.Run` | the name and folder of a run, the clean-up of dead runs, locks of the machine |
-| `Testbed.Container.Command` | running `podman` with a deadline, and `engineUsable` |
+| `Testbed.Container.Command` | choosing Podman or Docker, running it with a deadline, and `engineUsable` |
 | `Testbed.Process` | programs run as plain processes, for the sandbox of a Nix build |
 | `Testbed.Process.Run` | what both runners know of a run: its name, whether a run is going, private folders |
 | `Testbed` | the choice between plain processes and groups, from the variables of the programs |
@@ -554,8 +591,9 @@ and `nix build` run the suite only before a release (`--stack` and `--cabal`
 select the first two). Do not mix kinds of build in one folder: each switch
 compiles everything again.
 
-The tests of groups start containers, so they run only where Podman is. The tests
-of plain processes and of the choice of a runner need no Podman. In the
+The tests of groups start containers, so they run only where an engine is, the
+one that `TESTBED_ENGINE` names or else Podman, then Docker. The tests of plain
+processes and of the choice of a runner need none. In the
 sandbox of a Nix build the flake sets `TESTBED_NO_CONTAINERS`, so the tests of groups
 are pending, and `TESTBED_PYTHON`, the Python of nixpkgs that the tests of
 plain processes run. Elsewhere those tests take the first `python3` on the

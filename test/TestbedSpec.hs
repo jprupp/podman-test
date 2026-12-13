@@ -8,7 +8,7 @@
 --
 -- Tests of the choice of a runner: every case of the rule, without the
 -- machine, and a service run through the choice as a plain process. None of
--- them needs Podman, so they run in the sandbox of a Nix build.
+-- them needs a container engine, so they run in the sandbox of a Nix build.
 module TestbedSpec (spec) where
 
 import Data.Map.Strict qualified as Map
@@ -26,10 +26,10 @@ spec = do
     it "runs plain processes when every variable is set" $
       choose both (Left "no podman") `shouldBe` Right (Processes (Map.fromList [(v, p) | (v, Just p) <- both]))
 
-    it "runs groups when none is set and Podman can run" $
+    it "runs groups when none is set and an engine can run" $
       choose [("A", Nothing), ("B", Nothing)] (Right ()) `shouldBe` Right Containers
 
-    it "fails, and does not skip, when none is set and Podman cannot run" $
+    it "fails, and does not skip, when none is set and no engine can run" $
       choose [("A", Nothing), ("B", Nothing)] (Left "no podman") `shouldBe` Left (NoRunner ["A", "B"] "no podman")
 
     it "fails when some are set, and names which" $

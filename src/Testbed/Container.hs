@@ -6,20 +6,20 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Podman containers for tests: the services that a test needs, such as a
--- database, a cache or a node, run in rootless containers for as long as
--- the test does, and are reached through Unix sockets.
+-- Containers for tests, in Podman or Docker: the services that a test
+-- needs, such as a database, a cache or a node, run in containers for as
+-- long as the test does, and are reached through Unix sockets.
 --
 -- = Purpose
 --
 -- A test of code that talks to a real service finds what a mock cannot: the
 -- protocol as the service speaks it, its errors, its timing. A container gives
 -- every machine the same version of the service. But a test needs more than
--- @podman run@: the containers must go away with the test, even when it
+-- @podman run@ or @docker run@: the containers must go away with the test, even when it
 -- fails; tests that run in parallel must not meet; and the test must wait
 -- until the service answers. This library does that, for any test framework:
 -- it is plain 'IO', in the shape of 'Control.Exception.bracket'. Where there
--- is no Podman, as in the sandbox of a Nix build, "Testbed.Process" runs the
+-- is no container engine, as in the sandbox of a Nix build, "Testbed.Process" runs the
 -- program as a plain process instead, and "Testbed" chooses.
 --
 -- = Design
@@ -33,7 +33,7 @@
 --
 -- * __TCP where a client needs it.__ Some clients can only connect to a host
 --   and a port. A 'Published' endpoint is published on a port of
---   @127.0.0.1@ that Podman picks, and its 'Address' says which.
+--   @127.0.0.1@ that the engine picks, and its 'Address' says which.
 --
 -- * __No helper containers.__ A group runs the containers of its spec and
 --   nothing else, so its tests need no image but their own.
@@ -42,7 +42,7 @@
 --   built from a recipe, or, best, a program of a Nix flake ('Flake'): Nix
 --   fetches it once into a volume, in a container, and every container of
 --   the program starts it from there on a small base image, so the machine
---   needs Podman and no Nix ("Testbed.Container.Flake").
+--   needs an engine and no Nix ("Testbed.Container.Flake").
 --
 -- * __Clean-up.__ A group is removed when the action that uses it ends, however
 --   it ends, and the groups of runs that were killed are removed by the next
@@ -60,7 +60,7 @@
 --   printed to the standard error.
 --
 -- * __Safe defaults.__ A container may use 512 MiB of memory unless its spec
---   says otherwise, and every call to Podman has a deadline.
+--   says otherwise, and every call to the engine has a deadline.
 --
 -- = Example
 --
@@ -90,20 +90,32 @@
 --
 -- = Requirements and limits
 --
--- * Podman 4 or later, running rootless, on Linux. 'engineUsable' says
---   whether it can run, so that a test can be skipped where it cannot.
+-- * Podman 4 or later, running rootless, or Docker, on Linux.
+--   @TESTBED_ENGINE=podman@ or @docker@ chooses one; without it, Podman is
+--   taken if it can run, and Docker otherwise ("Testbed.Container.Command").
+--   'engineUsable' says whether one can run, so that a test can be skipped
+--   where none can.
+-- * __Groups under Docker__, which has no pods: the first container of a
+--   group holds its network, and publishes its ports, and the others join
+--   it (@--network container:FIRST@), so that they share @localhost@ as in a
+--   pod. The others can start only while the first runs, and lose their
+--   network if it stops: put the service that runs longest first.
+-- * __Users under Docker__, whose daemon runs as root: the containers of a
+--   group run as the user of the tests (@--user UID:GID@), so that the
+--   sockets and files they leave in its folder are the user's. An image
+--   whose program must start as root is given @--user root@ in 'options'.
+--   Rootless Podman needs none of this: root of a container is the user.
 -- * In a pure Nix shell, as @stack --nix@ makes one, the tests use the
---   Podman of the machine, which is not on the @PATH@ there: it is found in
---   the usual folders, or where @TESTBED_ENGINE@ says
---   ("Testbed.Container.Command").
+--   engine of the machine, which is not on the @PATH@ there: it is found in
+--   the usual folders ("Testbed.Container.Command").
 -- * A 'Native' socket is made by the service, as the user that it runs as in
 --   its container, which is not the user of the tests: the service must make
 --   it open to everyone, as Redis does with @--unixsocketperm 777@.
 -- * The folders of the groups are open to everyone, for those services, under
 --   a base folder that is the user's alone: one that another user made, or a
 --   link, is refused with t'UnsafeFolder'.
--- * On macOS, Podman runs its containers in a virtual machine, whose shared
---   folders do not carry sockets: use 'Published' endpoints there.
+-- * On macOS, both engines run their containers in a virtual machine,
+--   whose shared folders do not carry sockets: use 'Published' endpoints there.
 module Testbed.Container
   ( -- * Groups
     GroupSpec (..),
@@ -149,7 +161,10 @@ module Testbed.Container
     GroupError (..),
     UnsafeFolder (..),
 
-    -- * Podman
+    -- * The engine
+    Engine (..),
+    engineName,
+    whichEngine,
     engineUsable,
     enginePath,
     engine,
@@ -162,7 +177,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, SomeException, bracket, bracketOnError, onException, throw, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Char (isDigit)
-import Data.List (isInfixOf, nub)
+import Data.List (isInfixOf, nub, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import GHC.Clock (getMonotonicTime)
@@ -173,10 +188,21 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (setFileMode)
 import Testbed.Address (Address (..), connectTo, sockAddr)
-import Testbed.Container.Command (EngineError (..), engine, enginePath, engineStatus, engineUsable, engineWithin)
+import Testbed.Container.Command
+  ( Engine (..),
+    EngineError (..),
+    engine,
+    engineName,
+    enginePath,
+    engineStatus,
+    engineUsable,
+    engineWithin,
+    userOptions,
+    whichEngine,
+  )
 import Testbed.Container.Flake (FlakeError (..), nixVolume, realise)
 import Testbed.Container.Image (Builds (..), FlakeProgram (..), Image (..), ImageSpec (..), ensureImage, flakeProgram)
-import Testbed.Container.Run (UnsafeFolder (..), nextNumber, removeStale, runFolder, runLabel, runName)
+import Testbed.Container.Run (UnsafeFolder (..), groupLabel, nextNumber, removeStale, runFolder, runLabel, runName)
 import Testbed.Process.Run (goodName)
 
 -------------------------------------------------------------------------------
@@ -186,7 +212,7 @@ import Testbed.Process.Run (goodName)
 -- | A group to run: its containers, and when it is ready.
 data GroupSpec = GroupSpec
   { -- | a short name, of lowercase letters, digits and dashes, which names
-    -- the group and its containers in @podman ps@
+    -- the group and its containers in @podman ps@ or @docker ps@
     name :: !String,
     -- | its containers, started in this order
     containers :: ![ContainerSpec],
@@ -226,7 +252,7 @@ data ContainerSpec = ContainerSpec
     command :: ![String],
     -- | variables of its environment
     env :: ![(String, String)],
-    -- | the most memory that it may use, as Podman reads it, such as
+    -- | the most memory that it may use, as the engine reads it, such as
     -- @"512m"@, or no limit
     memory :: !(Maybe String),
     -- | folders in memory, each with its largest size, such as
@@ -234,7 +260,7 @@ data ContainerSpec = ContainerSpec
     tmpfs :: ![(FilePath, String)],
     -- | how the tests reach it
     endpoints :: ![Endpoint],
-    -- | more arguments of @podman run@, put before the image
+    -- | more arguments of @podman run@ or @docker run@, put before the image
     options :: ![String]
   }
   deriving (Eq, Show)
@@ -261,7 +287,7 @@ data Endpoint
   = -- | the service listens on the Unix socket 'socketInside' of this name
     Native !String
   | -- | the service listens on this TCP port, which is published on a port
-    -- of @127.0.0.1@ that Podman picks
+    -- of @127.0.0.1@ that the engine picks
     Published !String !Int
   deriving (Eq, Show)
 
@@ -283,13 +309,14 @@ socketInside n = socketFolder </> (n <> ".sock")
 data Readiness
   = -- | the 'Native' endpoint of this name accepts connections from the
     -- tests. This is refused, as a 'BadSpec', for a 'Published' endpoint: the
-    -- port forwarder of Podman accepts a connection from the host at once,
+    -- port forwarder of the engine accepts a connection from the host at once,
     -- before the service listens, and then resets it, so that a connection
     -- proves nothing. Use 'LogLine', 'Succeeds' or 'Probe' for a port.
     Accepts !String
   | -- | the log of this container has this text
     LogLine !String !String
-  | -- | this command succeeds in this container, as with @podman exec@
+  | -- | this command succeeds in this container, as with @podman exec@ or
+    -- @docker exec@
     Succeeds !String ![String]
   | -- | this check succeeds, as it says
     Probe !String !(Group -> IO Bool)
@@ -312,7 +339,7 @@ data Group = Group
     short :: ![String]
   }
 
--- | What went wrong with a group, other than a call to Podman.
+-- | What went wrong with a group, other than a call to the engine.
 data GroupError
   = -- | the spec is not one that can run, for this reason
     BadSpec !String
@@ -354,11 +381,15 @@ withGroup spec act = do
       throwIO . BadSpec $
         "the socket " <> p <> " has a path longer than 107 bytes: use a shorter name, or TESTBED_CONTAINER_DIR"
     [] -> return ()
+  e <- whichEngine
   refs <- mapM (ensureImage . (.image)) spec.containers
   programs <- mapM (flakeOf . (.image)) spec.containers
-  bracket (create full dir eps) (const (remove full dir)) $ \_ -> do
-    forM_ (zip3 spec.containers refs programs) $ \(c, ref, prog) -> start full dir c ref prog
-    addresses <- forM eps $ \e -> (,) (endpointName e) . (,) e <$> addressOf full dir e
+  user <- userOptions
+  let networks = networkArgs e spec full
+  bracket (create e spec full dir) (const (remove e full dir)) $ \_ -> do
+    forM_ (zip4 spec.containers refs programs networks) $ \(c, ref, prog, net) ->
+      start full dir c ref prog (net <> user)
+    addresses <- forM eps $ \ep -> (,) (endpointName ep) . (,) ep <$> addressOf e spec full dir ep
     let p =
           Group
             { full,
@@ -407,39 +438,76 @@ isPublished = \case
   Published _ _ -> True
   _ -> False
 
--- | Make the folder of a group and the group. The folder is open to everyone, so
--- that a service that runs as another user than the tests can make its
--- socket in it; it is in the folder of the run, under the base folder,
--- which is the user's alone ('Testbed.Container.Run.privateFolder'), so no other
--- user of the machine can enter it.
-create :: String -> FilePath -> [Endpoint] -> IO ()
-create full dir eps =
-  bracketOnError (createDirectory dir >> setFileMode dir 0o777) (const (remove full dir)) $ \_ -> do
-    let published = [p | Published _ p <- eps]
-        network
-          | null published = ["--network", "none"]
-          | otherwise = concat [["--publish", "127.0.0.1::" <> show p] | p <- published]
-    void . engine $ ["pod", "create", "--name", full, "--label", runLabel <> "=" <> runName] <> network
+-- | Make the folder of a group, and the pod of the group under Podman. The
+-- folder is open to everyone, so that a service that runs as another user
+-- than the tests can make its socket in it; it is in the folder of the run,
+-- under the base folder, which is the user's alone
+-- ('Testbed.Container.Run.privateFolder'), so no other user of the machine
+-- can enter it.
+--
+-- The pod holds the network of the group, and publishes its ports. Docker has
+-- no pods: there the first container holds the network ('networkArgs').
+create :: Engine -> GroupSpec -> String -> FilePath -> IO ()
+create e spec full dir =
+  bracketOnError (createDirectory dir >> setFileMode dir 0o777) (const (remove e full dir)) $ \_ ->
+    case e of
+      Podman ->
+        void . engine $
+          ["pod", "create", "--name", full, "--label", runLabel <> "=" <> runName] <> groupNetwork spec
+      Docker -> return ()
+
+-- | The network of a group, as options of @podman pod create@, or of
+-- @docker run@ for the first container of a group: none at all, unless it
+-- has 'Published' ports or 'outgoing' is set, and every published port on a
+-- port of @127.0.0.1@ that the engine picks.
+groupNetwork :: GroupSpec -> [String]
+groupNetwork spec
+  | null published && not spec.outgoing = ["--network", "none"]
+  | otherwise = concat [["--publish", "127.0.0.1::" <> show p] | p <- published]
+  where
+    published = [p | c <- spec.containers, Published _ p <- c.endpoints]
+
+-- | The options of @run@ that put each container of a group, in its order,
+-- in the network of the group. Under Podman that is the pod; under Docker,
+-- the first container has the network of the group ('groupNetwork'), and
+-- the others join it (@--network container:FIRST@), so that they share
+-- @localhost@ and its ports as the containers of a pod do.
+networkArgs :: Engine -> GroupSpec -> String -> [[String]]
+networkArgs e spec full = case e of
+  Podman -> map (const ["--pod", full]) spec.containers
+  Docker -> case spec.containers of
+    [] -> []
+    first : rest -> groupNetwork spec : map (const ["--network", "container:" <> full <> "-" <> first.name]) rest
 
 -- | Remove a group with its containers, and its folder. Nothing that fails
--- here is an error: the next run removes what is left.
-remove :: String -> FilePath -> IO ()
-remove full dir = do
-  void $ try @SomeException (engine ["pod", "rm", "--force", "--time", "0", full])
+-- here is an error: the next run removes what is left. Under Docker the
+-- containers are found by their label, 'groupLabel'.
+remove :: Engine -> String -> FilePath -> IO ()
+remove e full dir = do
+  void . try @SomeException $ case e of
+    Podman -> engine ["pod", "rm", "--force", "--time", "0", full]
+    Docker -> do
+      names <- lines <$> engine ["ps", "--all", "--filter", ofGroup full, "--format", "{{.Names}}"]
+      unless (null names) . void $ engine (["rm", "--force"] <> names)
+      return ""
   void $ try @SomeException (removeDirectoryRecursive dir)
 
--- | The arguments of @podman run@ that every container of a group has. A
--- stopped container stays until its group goes, so that its log can be read.
+-- | The filter of @ps@ that keeps the containers of a group, by 'groupLabel'.
+ofGroup :: String -> String
+ofGroup full = "label=" <> groupLabel <> "=" <> full
+
+-- | The arguments of @run@ that every container of a group has. A stopped
+-- container stays until its group goes, so that its log can be read.
 runArgs :: String -> FilePath -> String -> [String]
 runArgs full dir n =
   [ "run",
     "--detach",
-    "--pod",
-    full,
     "--name",
     full <> "-" <> n,
     "--label",
     runLabel <> "=" <> runName,
+    "--label",
+    groupLabel <> "=" <> full,
     -- every container of the group shares the folder, so it is labelled for
     -- SELinux as shared (z), not as private to one container (Z)
     "--volume",
@@ -453,12 +521,14 @@ flakeOf = \case
   Flake f -> Just <$> realise f
   _ -> return Nothing
 
--- | Start a container of a group from its image. A program of a flake runs
--- from the volume of Nix, mounted read-only, as the entry point.
-start :: String -> FilePath -> ContainerSpec -> String -> Maybe FilePath -> IO ()
-start full dir c ref prog =
+-- | Start a container of a group from its image, with these options of its
+-- network and its user. A program of a flake runs from the volume of Nix,
+-- mounted read-only, as the entry point.
+start :: String -> FilePath -> ContainerSpec -> String -> Maybe FilePath -> [String] -> IO ()
+start full dir c ref prog extra =
   void . engine $
     runArgs full dir c.name
+      <> extra
       <> maybe [] (\m -> ["--memory", m]) c.memory
       <> concat [["--tmpfs", path <> ":rw,size=" <> size <> ",mode=1777"] | (path, size) <- c.tmpfs]
       <> concat [["--env", k <> "=" <> v] | (k, v) <- c.env]
@@ -470,17 +540,21 @@ start full dir c ref prog =
 
 -- | The address of an endpoint of a group that runs. The ports of a group are
 -- published by the group itself, so the port of a 'Published' endpoint is
--- asked of the container that Podman keeps for the network of the group: it
--- runs for as long as the group, whatever its other containers do.
-addressOf :: String -> FilePath -> Endpoint -> IO Address
-addressOf full dir = \case
+-- asked of the container that holds the network of the group: under Podman
+-- the one that it keeps for the pod, which runs for as long as the group,
+-- whatever its other containers do; under Docker the first container.
+addressOf :: Engine -> GroupSpec -> String -> FilePath -> Endpoint -> IO Address
+addressOf e spec full dir = \case
   Native n -> return (UnixSocket (dir </> (n <> ".sock")))
   Published _ p -> do
-    infra <- engine ["pod", "inspect", full, "--format", "{{.InfraContainerID}}"]
-    out <- engine ["port", infra, show p <> "/tcp"]
+    holder <- case (e, spec.containers) of
+      (Podman, _) -> engine ["pod", "inspect", full, "--format", "{{.InfraContainerID}}"]
+      (Docker, first : _) -> return (full <> "-" <> first.name)
+      (Docker, []) -> throwIO (BadSpec "a group needs a container")
+    out <- engine ["port", holder, show p <> "/tcp"]
     case reverse (takeWhile (/= ':') (reverse (headOr "" (lines out)))) of
       digits | not (null digits), all isDigit digits -> return (TcpPort "127.0.0.1" (read digits))
-      _ -> throwIO (BadSpec ("Podman published port " <> show p <> " nowhere: " <> out))
+      _ -> throwIO (BadSpec (engineName e <> " published port " <> show p <> " nowhere: " <> out))
   where
     headOr d = \case
       x : _ -> x
@@ -521,7 +595,7 @@ holds p = \case
 -- | The containers of a group that have stopped, if any.
 stopped :: Group -> IO [String]
 stopped p = do
-  out <- engine ["ps", "--all", "--filter", "pod=" <> p.full, "--format", "{{.Names}} {{.State}}"]
+  out <- engine ["ps", "--all", "--filter", ofGroup p.full, "--format", "{{.Names}} {{.State}}"]
   return [n | [n, st] <- map words (lines out), st `elem` ["exited", "stopped", "dead"]]
 
 -- | Print the last lines of the log of every container of a group.
@@ -537,16 +611,17 @@ printLogs p = forM_ p.short $ \c -> do
 address :: Group -> String -> Address
 address p n = maybe (throw (NoSuch n)) snd (Map.lookup n p.endpoints)
 
--- | The name of the pod, as @podman pod ps@ shows it.
+-- | The name of the group: that of its pod under Podman, and the start of
+-- the name of each of its containers.
 groupName :: Group -> String
 groupName p = p.full
 
--- | The name of a container of the group, as @podman ps@ shows it, from its
+-- | The name of a container of the group, as @podman ps@ or @docker ps@ show it, from its
 -- name in the spec.
 containerName :: Group -> String -> String
 containerName p c = p.full <> "-" <> c
 
--- | Run a command in a container of the group, as @podman exec@ does, and give
+-- | Run a command in a container of the group, as @podman exec@ or @docker exec@ does, and give
 -- what it printed. Throws a t'EngineError' if it fails or takes more than two
 -- minutes.
 exec :: Group -> String -> [String] -> IO String

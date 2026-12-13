@@ -6,7 +6,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Tests of the library against Podman: Redis, pinned by its digest, in groups
+-- Tests of the library against the engine of the run, Podman or Docker: Redis, pinned by its digest, in groups
 -- reached through sockets of their own and through a published port;
 -- two containers of a group that talk on @localhost@; three groups at once;
 -- containers that stop, groups that are never ready, stale runs, specs that
@@ -14,8 +14,8 @@
 -- the Nix flake in @test\/flake@, fetched into a volume and run on a small
 -- base image.
 --
--- The tests that need Podman are pending where 'engineUsable' says that it
--- cannot run. Each group at the top is one thing, so that a tool that runs
+-- The tests that need an engine are pending where 'engineUsable' says that
+-- none can run. Each group at the top is one thing, so that a tool that runs
 -- the groups in parallel processes, such as haskell-dev, may do so.
 module Testbed.ContainerSpec (spec) where
 
@@ -41,10 +41,10 @@ import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, setFileM
 import System.Posix.Types (FileMode)
 import Test.Hspec
 import Testbed.Container
-import Testbed.Container.Command (engineEnvironment, engineStatus, findEngine, machineFolders)
+import Testbed.Container.Command (engineChoice, engineEnvironment, engineStatus, findProgram, machineFolders)
 import Testbed.Container.Flake (fetches, realise)
 import Testbed.Container.Image (ensureImage, imageReference)
-import Testbed.Container.Run (baseFolder, privateFolder, removeStaleRuns, runFolder, runLabel)
+import Testbed.Container.Run (baseFolder, groupLabel, privateFolder, removeStaleRuns, runFolder, runLabel)
 
 -- | Redis, pinned by its digest.
 redisImage :: Image
@@ -113,9 +113,15 @@ ping a = bracket (connectTo a) close $ \s -> do
   sendAll s (C.pack "PING\r\n")
   C.unpack <$> recv s 64
 
--- | Whether Podman has a group of this name.
+-- | Whether the engine has a group of this name: a pod under Podman, and
+-- containers with its label under Docker.
 groupExists :: String -> IO Bool
-groupExists n = (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ["pod", "exists", n]
+groupExists n =
+  whichEngine >>= \case
+    Podman -> (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ["pod", "exists", n]
+    Docker ->
+      not . null
+        <$> engine ["ps", "--all", "--filter", "label=" <> groupLabel <> "=" <> n, "--format", "{{.Names}}"]
 
 spec :: Spec
 spec = do
@@ -252,8 +258,16 @@ spec = do
     engineIt "removes the groups and folders of runs that died, and nothing of one that runs" $ do
       let dead = "999999999-1"
           stale = "tb-" <> dead <> "-1-stale"
-      void $ engineStatus 60 ["pod", "rm", "--force", stale]
-      void $ engineStatus 60 ["pod", "create", "--name", stale, "--label", runLabel <> "=" <> dead]
+      let labels = ["--label", runLabel <> "=" <> dead, "--label", groupLabel <> "=" <> stale]
+      whichEngine >>= \case
+        Podman -> do
+          void $ engineStatus 60 ["pod", "rm", "--force", stale]
+          void $ engineStatus 60 (["pod", "create", "--name", stale] <> labels)
+        Docker -> do
+          -- a group is its containers: one made and never started
+          ref <- ensureImage redisImage
+          void $ engineStatus 60 ["rm", "--force", stale <> "-redis"]
+          void $ engine (["create", "--name", stale <> "-redis"] <> labels <> [ref])
       base <- baseFolder
       createDirectoryIfMissing True (base </> dead </> "1")
       mine <- runFolder
@@ -287,9 +301,10 @@ spec = do
       privateFolder file `shouldThrow` \(UnsafeFolder _ why) -> "not a folder" `isInfixOf` why
 
     engineIt "refuses a folder of another user" $ do
-      -- root of a container is the user of the tests; another user of the
-      -- container is a subordinate ID on the host, so a folder that root of
-      -- the container gives to one belongs to another user of the machine
+      -- under rootless Podman, root of a container is the user of the tests,
+      -- and another user of the container a subordinate ID on the host;
+      -- under Docker, root is root, and user 999 is 999: either way, a folder
+      -- that root of the container gives to 999 belongs to another user
       sandbox <- (</> "private-test") <$> runFolder
       createDirectoryIfMissing True sandbox
       ref <- ensureImage redisImage
@@ -327,8 +342,8 @@ spec = do
       outs <- mapConcurrently readIt [1 .. 3 :: Int]
       outs `shouldBe` replicate 3 "hello"
 
-  describe "which podman" $ do
-    it "runs podman with the folders of the machine on its PATH, and without the libraries of a shell" $ do
+  describe "which engine" $ do
+    it "runs the engine with the folders of the machine on its PATH, and without the libraries of a shell" $ do
       let environment =
             [ ("PATH", "/nix/store/x/bin:/usr/bin"),
               ("LD_LIBRARY_PATH", "/nix/store/y/lib"),
@@ -343,24 +358,31 @@ spec = do
       take 2 folders `shouldBe` ["/nix/store/x/bin", "/usr/bin"]
       filter (`elem` machineFolders) folders `shouldMatchList` machineFolders
 
-    engineIt "finds the podman of the machine when the PATH has none, as in a pure shell of Nix" $ do
-      let installed = ["/usr/bin/podman", "/usr/local/bin/podman", "/run/current-system/sw/bin/podman"]
+    engineIt "finds the engine of the machine when the PATH has none, as in a pure shell of Nix" $ do
+      e <- whichEngine
+      let installed = [d </> engineName e | d <- ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]]
       machine <- filterM doesFileExist installed
       case machine of
-        [] -> pendingWith "this machine has no podman in its usual folders"
-        p : _ -> findEngine [("PATH", "/nix/store/none/bin")] `shouldReturn` Right p
+        [] -> pendingWith ("this machine has no " <> engineName e <> " in its usual folders")
+        p : _ -> findProgram [("PATH", "/nix/store/none/bin")] (engineName e) `shouldReturn` Right p
 
-    it "takes the podman that TESTBED_ENGINE names, and refuses one that cannot run" $ do
+    it "finds a program on the PATH first, and says where it looked when there is none" $ do
       sandbox <- (</> "which-test") <$> runFolder
       createDirectoryIfMissing True sandbox
-      let fake = sandbox </> "my-podman"
-          missing = sandbox </> "no-podman"
+      let fake = sandbox </> "testbed-fake-engine"
       writeFile fake "#!/bin/sh\n"
       setFileMode fake 0o755
-      findEngine [("TESTBED_ENGINE", fake), ("PATH", "/nowhere")] `shouldReturn` Right fake
-      findEngine [("TESTBED_ENGINE", missing)] >>= \case
-        Left why -> why `shouldSatisfy` isInfixOf missing
-        Right p -> expectationFailure ("Took " <> p)
+      findProgram [("PATH", sandbox)] "testbed-fake-engine" `shouldReturn` Right fake
+      findProgram [("PATH", "/nowhere")] "testbed-fake-engine" >>= \case
+        Left why -> why `shouldSatisfy` isInfixOf "/usr/bin"
+        Right p -> expectationFailure ("Found " <> p)
+
+    it "tries Podman and then Docker, or the one that TESTBED_ENGINE names, and nothing else" $ do
+      engineChoice [] `shouldBe` Right [Podman, Docker]
+      engineChoice [("TESTBED_ENGINE", "")] `shouldBe` Right [Podman, Docker]
+      engineChoice [("TESTBED_ENGINE", "podman")] `shouldBe` Right [Podman]
+      engineChoice [("TESTBED_ENGINE", "docker")] `shouldBe` Right [Docker]
+      engineChoice [("TESTBED_ENGINE", "/usr/bin/podman")] `shouldSatisfy` either (isInfixOf "neither") (const False)
 
   describe "engineUsable" $
     it "says why it cannot run when TESTBED_NO_CONTAINERS is set" $

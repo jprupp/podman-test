@@ -8,7 +8,7 @@
 --
 -- testbed runs the external programs that tests need, such as a database or
 -- a node, for as long as an action: as plain processes ("Testbed.Process") or
--- in containers ("Testbed.Container"), whose engine is Podman for now. A test
+-- in containers ("Testbed.Container"), of Podman or Docker. A test
 -- asks for a program and gets an address; this module chooses, once for the
 -- run, which of the two runners stands behind it.
 --
@@ -19,12 +19,13 @@
 -- them, in its check phase or in its development shell. Then:
 --
 -- * __all set__: plain processes, from those paths. This is what runs in the
---   sandbox of a Nix build, which has no Podman: under Nix the library starts
+--   sandbox of a Nix build, which has no container engine: under Nix the library starts
 --   plain processes and no container.
 -- * __none set__: groups of containers, as anyone without Nix runs them.
 -- * __some set__: an error that names which are set and which are not. A run
 --   that mixed the two would test something nobody chose.
--- * __none set and no Podman__: an error, which says why Podman cannot run.
+-- * __none set and no engine__: an error, which says why no container
+--   engine can run.
 --   A test is never skipped for want of a runner: a missing program would
 --   then go unnoticed.
 --
@@ -75,7 +76,7 @@ data RunnerError
     SomeSet ![String] ![String]
   | -- | this variable is set, but not to an absolute path
     NotAbsolute !String !String
-  | -- | none of these variables is set, and Podman cannot run, for this
+  | -- | none of these variables is set, and no container engine can run, for this
     -- reason
     NoRunner ![String] !String
   | -- | 'withService' was asked for a program whose variable was not named
@@ -92,7 +93,7 @@ instance Show RunnerError where
           "set, and",
           unwords unset,
           "not. Set all of them, to run plain processes as a Nix build does,",
-          "or none, to run them in Podman."
+          "or none, to run them in containers."
         ]
     NotAbsolute var value ->
       "The variable " <> var <> " must hold the absolute path of a program, and holds " <> show value <> "."
@@ -100,7 +101,7 @@ instance Show RunnerError where
       unwords
         [ "The tests have no way to run their programs: none of",
           unwords vars,
-          "is set, which a Nix build does, and Podman cannot run:",
+          "is set, which a Nix build does, and no container engine can run:",
           why
         ]
     Unnamed var -> "The variable " <> var <> " was not named when the runner was chosen."
@@ -108,7 +109,7 @@ instance Show RunnerError where
 instance Exception RunnerError
 
 -- | Choose the runner of a run from these variables, as the module's
--- comment says, and throw a t'RunnerError' when there is none. Podman is
+-- comment says, and throw a t'RunnerError' when there is none. The engine is
 -- asked whether it can run only when no variable is set.
 chooseRunner :: [String] -> IO Runner
 chooseRunner vars = do
@@ -117,7 +118,7 @@ chooseRunner vars = do
   either throwIO return (choose values usable)
 
 -- | The choice itself, from the value of each variable, if it is set, and
--- whether Podman can run: what 'chooseRunner' does, without the machine.
+-- whether a container engine can run: what 'chooseRunner' does, without the machine.
 choose :: [(String, Maybe String)] -> Either String () -> Either RunnerError Runner
 choose values usable = case ([(v, p) | (v, Just p) <- values], [v | (v, Nothing) <- values]) of
   ([], unset) -> either (Left . NoRunner unset) (const (Right Containers)) usable

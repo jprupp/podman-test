@@ -6,7 +6,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Programs of Nix flakes, run in Podman by a machine that need not have Nix:
+-- Programs of Nix flakes, run in a container engine by a machine that need not have Nix:
 -- Nix runs inside a container, once, and the program runs from what it
 -- fetched in as many containers as the tests start.
 --
@@ -18,7 +18,7 @@
 -- a derivation, pinned by its lock file, and Nix gives the same path in its
 -- store for it everywhere. The same flake serves the tests that run under
 -- Nix, where the program is a plain process and no container runs, and the
--- tests that run from Stack or Cabal, which need Podman and nothing else.
+-- tests that run from Stack or Cabal, which need Podman or Docker and nothing else.
 --
 -- = Fetch once, start many
 --
@@ -37,7 +37,7 @@
 --
 -- The volume stays between runs, so the network is needed on the first run
 -- only: later fetches find everything there. Its size is what the programs
--- need. Remove it with @podman volume rm@ to take the space back; the next
+-- need. Remove it with @podman volume rm@ or @docker volume rm@ to take the space back; the next
 -- run fills it again.
 --
 -- = Several processes at once

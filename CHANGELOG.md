@@ -6,7 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
-## [0.2.0] - Unreleased
+## [0.3.0] - Unreleased
+
+### Added
+- Docker as a second container engine. `TESTBED_ENGINE=podman` or
+  `TESTBED_ENGINE=docker` chooses one; without it, Podman is taken if it can
+  run, and Docker otherwise, and the error says why for each when neither can.
+  Under Docker the first container of a group holds its network and the others
+  join it (`--network container:FIRST`); containers of groups and tools run as
+  the user of the tests (`--user UID:GID`); the clean-up of dead runs removes
+  their containers by label.
+- `Engine` (`Podman`, `Docker`), `engineName`, `whichEngine`, `userOptions`,
+  `engineChoice`, `findProgram`; `groupLabel`, the label `testbed.group` that
+  every container of a group carries.
+
+### Changed
+- `TESTBED_ENGINE` takes `podman` or `docker`, no longer the path of a program:
+  the program is looked for on the `PATH` and in the usual folders.
+- `findEngine` chooses the engine and gives it with its program; it runs the
+  engine's `info`.
+- `EngineFailed` and `EngineTimedOut` carry the `Engine`.
+- Images are built without `--layers`, which is Podman's default and which
+  Docker does not have.
+
+### Fixed
+- `outgoing = True` gives a group with only sockets a network; it had none.
+
+## [0.2.0] - 2026-12-13
 
 The first release of testbed. It starts at 0.2.0 because version 0.1.0 and the tag v0.1.0 belong to podman-test, which testbed replaces.
 

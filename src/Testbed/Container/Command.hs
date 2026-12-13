@@ -6,57 +6,71 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Running the @podman@ command, and finding out whether it can run.
+-- Running the command of the container engine, Podman or Docker, and
+-- finding out which one can run.
 --
 -- = Why the command line
 --
--- Podman has a REST API on a Unix socket too, but it is a service that has
--- to be started, and its JSON changes between versions more than the flags
--- of the command do. The command is there wherever Podman is installed, and
--- what this library asks of it is a handful of flags that have not changed
--- in years. Each call is a process, which costs a few milliseconds: nothing
--- next to the start of a container.
+-- Both engines have a REST API on a Unix socket too, but its JSON changes
+-- between versions more than the flags of the command do, and Podman's is a
+-- service that has to be started. The command is there wherever the engine
+-- is installed, and what this library asks of it is a handful of flags that
+-- have not changed in years. Each call is a process, which costs a few
+-- milliseconds: nothing next to the start of a container.
 --
 -- = Why every call has a deadline
 --
 -- A test that hangs is worse than one that fails: CI kills it after an hour
--- and says nothing about why. A call to @podman@ can hang when its storage is
--- locked by a crashed process, or when a registry does not answer. So every
--- call here gives up after a deadline, and throws a t'EngineError' that says
--- what it ran and what Podman printed.
+-- and says nothing about why. A call to the engine can hang when its storage
+-- is locked by a crashed process, or when a registry does not answer. So
+-- every call here gives up after a deadline, and throws a t'EngineError'
+-- that says what it ran and what the engine printed.
 --
--- = Which podman
+-- = Which engine
 --
--- The program is the one named by @TESTBED_ENGINE@, if it is set, or the
--- first @podman@ on the @PATH@, or else the one of the machine: in
--- @\/usr\/bin@, @\/usr\/local\/bin@, or @\/run\/current-system\/sw\/bin@
--- on NixOS ('findEngine'). The last is for builds in a pure Nix shell, as
--- @stack --nix@ makes them: the shell keeps the files of the machine but
--- leaves only packages of Nix on the @PATH@, so the tests would not find
--- the Podman that the machine has.
+-- @TESTBED_ENGINE@ chooses: @podman@ or @docker@, and nothing else. Without
+-- it, Podman is taken if it can run, and Docker otherwise; if neither can, the
+-- error says why for each ('findEngine'). An engine can run when its program
+-- is found and its @info@ command succeeds, which it does not when rootless
+-- Podman lacks subordinate IDs or the Docker daemon cannot be reached.
+-- Podman comes first because it runs rootless, without a daemon, as the user
+-- of the tests.
+--
+-- The program is the first @podman@ or @docker@ on the @PATH@, or else the
+-- one of the machine: in @\/usr\/bin@, @\/usr\/local\/bin@, or
+-- @\/run\/current-system\/sw\/bin@ on NixOS ('findProgram'). The last is
+-- for builds in a pure Nix shell, as @stack --nix@ makes them: the shell
+-- keeps the files of the machine but leaves only packages of Nix on the
+-- @PATH@, so the tests would not find the engine that the machine has.
 --
 -- The machine's Podman cannot come from Nix: rootless Podman needs
 -- @newuidmap@ and @newgidmap@, which must be setuid, and nothing in the
--- store of Nix can be. So it runs in an environment of its own
+-- store of Nix can be. So the engine runs in an environment of its own
 -- ('engineEnvironment'): the folders of the machine at the end of the
 -- @PATH@, where it finds those programs and its other helpers, NixOS's
 -- @\/run\/wrappers\/bin@ first among them, and no @LD_LIBRARY_PATH@ or
 -- @LD_PRELOAD@, which a shell of Nix may set, and which would make a
--- program of the machine load libraries of Nix. The program is looked for
--- once in a run.
+-- program of the machine load libraries of Nix. The engine is chosen once in
+-- a run.
 module Testbed.Container.Command
-  ( -- * Running podman
+  ( -- * Running the engine
     engine,
     engineWithin,
     engineStatus,
     EngineError (..),
 
-    -- * Whether podman can run
+    -- * Whether an engine can run
     engineUsable,
     enginePath,
 
-    -- * Which podman
+    -- * Which engine
+    Engine (..),
+    engineName,
+    whichEngine,
+    userOptions,
     findEngine,
+    engineChoice,
+    findProgram,
     engineEnvironment,
     machineFolders,
   )
@@ -71,30 +85,46 @@ import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (searchPathSeparator, splitSearchPath, (</>))
 import System.IO.Unsafe (unsafePerformIO)
+import System.Posix.User (getEffectiveGroupID, getEffectiveUserID)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import System.Timeout (timeout)
 
--- | A call to @podman@ that failed or ran out of time, with what it was
+-- | A container engine.
+data Engine
+  = -- | Podman, rootless: root of a container is the user of the tests
+    Podman
+  | -- | Docker, whose daemon runs as root: containers of groups run as the
+    -- user of the tests ('userOptions')
+    Docker
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The name of the program of an engine, which @TESTBED_ENGINE@ takes:
+-- @podman@ or @docker@.
+engineName :: Engine -> String
+engineName Podman = "podman"
+engineName Docker = "docker"
+
+-- | A call to the engine that failed or ran out of time, with what it was
 -- given and what it printed.
 data EngineError
   = -- | it exited with this code, and printed this on its standard error
-    EngineFailed ![String] !Int !String
+    EngineFailed !Engine ![String] !Int !String
   | -- | it did not end within so many seconds
-    EngineTimedOut ![String] !Int
-  | -- | there is no podman to run, for this reason ('findEngine')
+    EngineTimedOut !Engine ![String] !Int
+  | -- | there is no engine that can run, for this reason ('findEngine')
     EngineMissing !String
   deriving (Eq)
 
 instance Show EngineError where
-  show (EngineFailed args code err) =
-    "podman " <> unwords args <> " exited with " <> show code <> ": " <> trim err
-  show (EngineTimedOut args secs) =
-    "podman " <> unwords args <> " did not end within " <> show secs <> " seconds"
+  show (EngineFailed e args code err) =
+    engineName e <> " " <> unwords args <> " exited with " <> show code <> ": " <> trim err
+  show (EngineTimedOut e args secs) =
+    engineName e <> " " <> unwords args <> " did not end within " <> show secs <> " seconds"
   show (EngineMissing why) = why
 
 instance Exception EngineError
 
--- | Run @podman@ with these arguments, and give what it printed on its
+-- | Run the engine with these arguments, and give what it printed on its
 -- standard output, without the white space at its end. Throws a
 -- t'EngineError' if it fails, or if it takes more than two minutes.
 engine :: [String] -> IO String
@@ -103,43 +133,70 @@ engine = engineWithin 120
 -- | 'engine' with a deadline of so many seconds, for what can take longer,
 -- such as pulling or building an image.
 engineWithin :: Int -> [String] -> IO String
-engineWithin secs args =
+engineWithin secs args = do
+  e <- whichEngine
   engineStatus secs args >>= \case
     (ExitSuccess, out, _) -> return (trim out)
-    (ExitFailure code, _, err) -> throwIO (EngineFailed args code err)
+    (ExitFailure code, _, err) -> throwIO (EngineFailed e args code err)
 
--- | Run @podman@ and give its exit code and both of its outputs, whether it
--- succeeded or not, for a call whose failure is an answer, such as
+-- | Run the engine and give its exit code and both of its outputs, whether
+-- it succeeded or not, for a call whose failure is an answer, such as
 -- @podman image exists@. Throws only if it does not end in time.
 engineStatus :: Int -> [String] -> IO (ExitCode, String, String)
 engineStatus secs args =
   found >>= \case
     Left why -> throwIO (EngineMissing why)
-    Right (program, environment) -> do
-      let process = (proc program args) {env = Just environment}
-      timeout (secs * 1000000) (readCreateProcessWithExitCode process "") >>= \case
-        Nothing -> throwIO (EngineTimedOut args secs)
+    Right (e, program, environment) ->
+      runFor secs program environment args >>= \case
+        Nothing -> throwIO (EngineTimedOut e args secs)
         Just result -> return result
 
--- | The podman of this run and the environment to run it in, looked for at
--- the first call and kept.
-found :: IO (Either String (FilePath, [(String, String)]))
+-- | Run a program in an environment, and give its exit code and outputs, or
+-- nothing if it did not end within so many seconds.
+runFor :: Int -> FilePath -> [(String, String)] -> [String] -> IO (Maybe (ExitCode, String, String))
+runFor secs program environment args =
+  timeout (secs * 1000000) (readCreateProcessWithExitCode (proc program args) {env = Just environment} "")
+
+-- | The engine of this run, its program and the environment to run it in,
+-- chosen at the first call and kept.
+found :: IO (Either String (Engine, FilePath, [(String, String)]))
 found =
   readIORef foundRef >>= \case
     Just r -> return r
     Nothing -> do
       environment <- getEnvironment
-      program <- findEngine environment
-      let r = (\path -> (path, engineEnvironment environment)) <$> program
+      chosen <- findEngine environment
+      let r = (\(e, path) -> (e, path, engineEnvironment environment)) <$> chosen
       atomicModifyIORef' foundRef (\_ -> (Just r, r))
 
-foundRef :: IORef (Maybe (Either String (FilePath, [(String, String)])))
+foundRef :: IORef (Maybe (Either String (Engine, FilePath, [(String, String)])))
 foundRef = unsafePerformIO (newIORef Nothing)
 {-# NOINLINE foundRef #-}
 
--- | The podman that the calls of this run use, if there is one.
+-- | The program of the engine that the calls of this run use, if one can run.
 enginePath :: IO (Maybe FilePath)
-enginePath = either (const Nothing) (Just . fst) <$> found
+enginePath = either (const Nothing) (\(_, p, _) -> Just p) <$> found
+
+-- | The engine of this run. Throws 'EngineMissing' if none can run.
+whichEngine :: IO Engine
+whichEngine = found >>= either (throwIO . EngineMissing) (\(e, _, _) -> return e)
+
+-- | The options of @run@ that make a container of a group run as the user
+-- of the tests, where the engine would not: none for rootless Podman, whose
+-- root of a container is that user already, and @--user UID:GID@ for
+-- Docker, whose root is the root of the machine. Without them, a socket that
+-- a service makes in the folder of its group would belong to root, and so
+-- would every file it leaves there. An image whose program must start as
+-- root can be given @--user root@ in its 'Testbed.Container.options', which
+-- come later and win.
+userOptions :: IO [String]
+userOptions =
+  whichEngine >>= \case
+    Podman -> return []
+    Docker -> do
+      uid <- getEffectiveUserID
+      gid <- getEffectiveGroupID
+      return ["--user", show uid <> ":" <> show gid]
 
 -- | The folders of the machine where its programs are, in the order in which
 -- they are looked in: NixOS's setuid wrappers and its system, then those
@@ -148,35 +205,64 @@ machineFolders :: [FilePath]
 machineFolders =
   ["/run/wrappers/bin", "/run/current-system/sw/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
--- | Find the podman to run, in an environment: the program that
--- @TESTBED_ENGINE@ names, if it is set; the first @podman@ on the
--- @PATH@; or the first in the folders of the machine where Podman is
+-- | The engines to try, in their order, as @TESTBED_ENGINE@ in an
+-- environment says: the one it names, or Podman and then Docker when it is
+-- not set or empty. Gives why, if it names something else.
+engineChoice :: [(String, String)] -> Either String [Engine]
+engineChoice environment = case lookup "TESTBED_ENGINE" environment of
+  Nothing -> Right [minBound ..]
+  Just "" -> Right [minBound ..]
+  Just named -> case [e | e <- [minBound ..], engineName e == named] of
+    e : _ -> Right [e]
+    [] -> Left ("TESTBED_ENGINE is " <> show named <> ", which is neither podman nor docker")
+
+-- | Choose the engine of a run, in its environment: the first of
+-- 'engineChoice' whose program is found ('findProgram') and whose @info@
+-- command succeeds within a minute. Gives why there is none, for each engine
+-- tried, if there is none.
+findEngine :: [(String, String)] -> IO (Either String (Engine, FilePath))
+findEngine environment = case engineChoice environment of
+  Left why -> return (Left why)
+  Right engines -> go engines []
+  where
+    go [] whys = return (Left (explain (reverse whys)))
+    go (e : es) whys =
+      usable e >>= \case
+        Right path -> return (Right (e, path))
+        Left why -> go es (why : whys)
+    explain = \case
+      [why] -> why
+      whys -> "no container engine can run: " <> intercalate "; " whys
+    usable e =
+      findProgram environment (engineName e) >>= \case
+        Left why -> return (Left why)
+        Right path ->
+          runFor 60 path (engineEnvironment environment) (infoArgs e) >>= \case
+            Just (ExitSuccess, _, _) -> return (Right path)
+            Just (_, _, err) -> return (Left (engineName e <> " info failed: " <> trim err))
+            Nothing -> return (Left (engineName e <> " info did not end within 60 seconds"))
+    -- a field that every version has, to print little
+    infoArgs Podman = ["info", "--format", "{{.Host.Arch}}"]
+    infoArgs Docker = ["info", "--format", "{{.ServerVersion}}"]
+
+-- | Find a program of this name, in an environment: the first on its
+-- @PATH@, or else the first in the folders of the machine where engines are
 -- installed. Gives why there is none, if there is none.
-findEngine :: [(String, String)] -> IO (Either String FilePath)
-findEngine environment = case lookup "TESTBED_ENGINE" environment of
-  Just named
-    | not (null named) ->
-        runnable named >>= \case
-          True -> return (Right named)
-          False -> return (Left ("TESTBED_ENGINE names " <> named <> ", which is not a program that can run"))
-  _ -> first (map (</> "podman") (onPath <> installed))
+findProgram :: [(String, String)] -> String -> IO (Either String FilePath)
+findProgram environment name = first (map (</> name) (onPath <> installed))
   where
     onPath = maybe [] splitSearchPath (lookup "PATH" environment)
     installed = ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]
     first = \case
-      [] ->
-        return . Left $
-          "podman is not on the PATH, nor in "
-            <> intercalate ", " installed
-            <> ": install Podman, or name it with TESTBED_ENGINE"
+      [] -> return . Left $ name <> " is not on the PATH, nor in " <> intercalate ", " installed
       p : ps -> runnable p >>= \ok -> if ok then return (Right p) else first ps
     runnable p = do
       exists <- doesFileExist p
       if exists then executable <$> getPermissions p else return False
 
--- | The environment to run podman in, from that of the tests: the folders of
--- the machine at the end of the @PATH@, those that it does not have yet,
--- so that podman finds @newuidmap@ and its other helpers where the machine
+-- | The environment to run the engine in, from that of the tests: the
+-- folders of the machine at the end of the @PATH@, those that it does not
+-- have yet, so that the engine finds @newuidmap@ and its other helpers where the machine
 -- has them; and no @LD_LIBRARY_PATH@ or @LD_PRELOAD@, which would make a
 -- program of the machine load the libraries of a shell of Nix.
 engineEnvironment :: [(String, String)] -> [(String, String)]
@@ -190,22 +276,15 @@ engineEnvironment environment =
 -- it cannot: @Right ()@, or @Left@ a reason to show for the tests that are
 -- skipped.
 --
--- It cannot when @TESTBED_NO_CONTAINERS@ is set, to any value, when there is no
--- podman to run ('findEngine'), or when @podman info@ fails, as it does
--- when the user has no subordinate IDs for rootless containers. A test
--- framework can mark the tests as pending with the reason, so that a machine
--- without Podman runs the rest of the tests and says what it left out.
+-- It cannot when @TESTBED_NO_CONTAINERS@ is set, to any value, or when no
+-- engine can run ('findEngine'). A test framework can mark the tests as
+-- pending with the reason, so that a machine without an engine runs the rest
+-- of the tests and says what it left out.
 engineUsable :: IO (Either String ())
 engineUsable =
   lookupEnv "TESTBED_NO_CONTAINERS" >>= \case
     Just _ -> return (Left "TESTBED_NO_CONTAINERS is set")
-    Nothing ->
-      found >>= \case
-        Left why -> return (Left why)
-        Right _ ->
-          engineStatus 60 ["info", "--format", "{{.Host.Arch}}"] >>= \case
-            (ExitSuccess, _, _) -> return (Right ())
-            (_, _, err) -> return (Left ("podman info failed: " <> trim err))
+    Nothing -> either Left (const (Right ())) <$> found
 
 trim :: String -> String
 trim = dropWhileEnd isSpace . dropWhile isSpace

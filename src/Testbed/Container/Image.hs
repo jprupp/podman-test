@@ -53,7 +53,7 @@ import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
-import Testbed.Container.Command (engineStatus, engineWithin)
+import Testbed.Container.Command (Engine (..), engineStatus, engineWithin, whichEngine)
 import Testbed.Container.Run (nextNumber, runFolder, withLock)
 
 -- | The image of a container.
@@ -61,18 +61,18 @@ data Image
   = -- | an image of a registry, by its full reference, best pinned by its
     -- digest: @docker.io\/library\/redis:7-alpine\@sha256:…@. An image that
     -- the machine has already, such as one that a script built, is named
-    -- the same way, as @localhost\/NAME:TAG@: nothing is pulled when Podman
+    -- the same way, as @localhost\/NAME:TAG@: nothing is pulled when the engine
     -- has the image.
     Registry !String
   | -- | an image built from a recipe
     Built !ImageSpec
   | -- | a program of a Nix flake, run on 'flakeBase' from a volume of Nix
     -- that "Testbed.Container.Flake" fills: the way to name a program that the
-    -- tests also run without Podman, under Nix
+    -- tests also run without containers, under Nix
     Flake !FlakeProgram
   deriving (Eq, Show)
 
--- | The recipe of an image to build: what @podman build@ is given.
+-- | The recipe of an image to build: what @podman build@ or @docker build@ is given.
 data ImageSpec = ImageSpec
   { -- | the name of the image, without a registry or a tag, such as
     -- @regtest@: it is built as @localhost\/NAME:HASH@
@@ -141,7 +141,7 @@ flakeBase =
   "docker.io/library/busybox:1.37.0\
   \@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 
--- | The reference by which Podman knows an image: the one given for an image
+-- | The reference by which the engine knows an image: the one given for an image
 -- of a registry, and @localhost\/NAME:HASH@ for one to build, where the hash
 -- is that of the Containerfile and every file of the context. The image of
 -- a 'Flake' program is 'flakeBase'.
@@ -159,7 +159,7 @@ imageReference (Built spec) = "localhost/" <> map clean spec.name <> ":" <> take
     part bytes = C.pack (show (B.length bytes) <> ":") <> bytes
     hex = concatMap (\w -> let s = showHex w "" in if length s < 2 then '0' : s else s) . B.unpack
 
--- | Make sure that Podman has the image, pulling or building it if it does
+-- | Make sure that the engine has the image, pulling or building it if it does
 -- not, and give its reference. One process of the machine does the work
 -- while the others wait for it. For a 'Flake' program this is 'flakeBase'
 -- alone: the program is fetched by "Testbed.Container.Flake".
@@ -175,7 +175,13 @@ ensureImage image = do
       _ -> () <$ engineWithin 1800 ["pull", "--quiet", ref]
   return ref
   where
-    exists ref = (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ["image", "exists", ref]
+    -- Docker has no image exists; its image inspect fails the same way
+    exists ref = do
+      ask <-
+        whichEngine >>= \case
+          Podman -> return ["image", "exists", ref]
+          Docker -> return ["image", "inspect", "--format", "{{.Id}}", ref]
+      (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ask
     lockName ref = "image-" <> take 32 (concatMap (\w -> showHex w "") (B.unpack (SHA256.hash (C.pack ref))))
 
 -- | Build an image from its recipe, in a context folder of its own in the
@@ -190,5 +196,5 @@ build ref spec = do
     forM_ spec.files $ \(path, bytes) -> do
       createDirectoryIfMissing True (takeDirectory (dir </> path))
       B.writeFile (dir </> path) bytes
-    _ <- engineWithin 1800 ["build", "--quiet", "--layers", "--tag", ref, "--file", dir </> "Containerfile", dir]
+    _ <- engineWithin 1800 ["build", "--quiet", "--tag", ref, "--file", dir </> "Containerfile", dir]
     return ()

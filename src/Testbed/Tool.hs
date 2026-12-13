@@ -16,7 +16,7 @@
 -- A test that checks a file with a program written in another language (a
 -- schema validator in Python, say) has the same two ways to run it as a
 -- service has: from the Nix store when a Nix build or shell has the program,
--- and in Podman, from the same flake, when it has not. Without this, the
+-- and in a container, from the same flake, when it has not. Without this, the
 -- test looks for the program on the @PATH@ and skips itself when it is not
 -- there, which is how a check goes unrun for years. Here the program is
 -- always found, or the test fails and says why.
@@ -36,7 +36,8 @@
 -- * __'Containers'__: the program of the flake is fetched into the volume of
 --   Nix ('Testbed.Container.Flake.realise', once for each process, building
 --   allowed unless the program says otherwise) and run with @podman run
---   --rm@ on 'Testbed.Container.Image.flakeBase', the volume mounted read-only on
+--   --rm@ (or @docker run --rm@, as the user of the test) on
+--   'Testbed.Container.Image.flakeBase', the volume mounted read-only on
 --   @\/nix@, no network, and the input folder mounted read-only __on the
 --   same path inside__, which is also the working folder. Arguments that
 --   name files of the folder therefore mean the same in both runners.
@@ -45,14 +46,15 @@
 --
 -- * The input folder is read-only in a container, and the tool must not
 --   expect to write there. A plain process is not so restricted, so a tool
---   that writes passes under Nix and fails in Podman: put its output on its
+--   that writes passes under Nix and fails in a container: put its output on its
 --   standard output.
 -- * A container has no environment of the test, no @PATH@ beyond BusyBox's
 --   and no network. Programs that need more belong in a group.
 -- * The path of the folder must not hold a colon or a comma, which
---   Podman's @--volume@ cannot carry.
--- * A container of a run that is killed is not removed by the next run, as
---   groups are: it ends with its program.
+--   the engine's @--volume@ cannot carry.
+-- * Under Podman, a container of a run that is killed is not removed by the
+--   next run, as groups are: it ends with its program. Under Docker the next
+--   run removes it.
 module Testbed.Tool
   ( -- * Tools
     Tool (..),
@@ -71,7 +73,7 @@ import System.Exit (ExitCode)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import System.Timeout (timeout)
 import Testbed (Runner (..), RunnerError (..))
-import Testbed.Container.Command (engineStatus)
+import Testbed.Container.Command (engineStatus, userOptions)
 import Testbed.Container.Flake (nixVolume, realise)
 import Testbed.Container.Image (FlakeProgram (..), Image (..), ensureImage, flakeBase)
 import Testbed.Container.Run (nextNumber, runLabel, runName)
@@ -100,7 +102,7 @@ tool variable program = Tool {variable, program, within = 600}
 data ToolError
   = -- | the program did not end in so many seconds
     ToolTimedOut !String !Int
-  | -- | the folder has a character that Podman's @--volume@ cannot carry
+  | -- | the folder has a character that the engine's @--volume@ cannot carry
     UnmountableFolder !FilePath
   deriving (Eq)
 
@@ -128,7 +130,7 @@ instance Exception ToolError
 -- in a container. Give an absolute path, or one that 'makeAbsolute' turns
 -- into the same folder; the program is run in it.
 --
--- In a container, Podman's own failures (exit codes 125 to 127, when it
+-- In a container, the engine's own failures (exit codes 125 to 127, when it
 -- cannot start the program) come back as the exit code of the tool, as
 -- those of any shell do: read the standard error. A tool that does not end
 -- in time throws 'ToolTimedOut' as a plain process and
@@ -150,6 +152,7 @@ runTool runner t args folder = do
           path <- t.program >>= realise
           _ <- ensureImage (Registry flakeBase)
           n <- nextNumber
+          user <- userOptions
           let name = "tb-" <> runName <> "-" <> show n <> "-tool"
           engineStatus t.within $
             [ "run",
@@ -168,7 +171,8 @@ runTool runner t args folder = do
               "--workdir",
               dir,
               "--entrypoint",
-              path,
-              flakeBase
+              path
             ]
+              <> user
+              <> [flakeBase]
               <> args

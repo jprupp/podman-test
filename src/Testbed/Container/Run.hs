@@ -15,15 +15,17 @@
 -- A run is one process, named by its process ID and the start time of the
 -- process: see "Testbed.Process.Run", which holds the name, the test of whether
 -- a run is going and 'privateFolder', for both runners. Every group and
--- container of a run carries the label @testbed.run@ with its name, and
--- every group has a folder under the folder of the run.
+-- container of a run carries the label @testbed.run@ with its name, every
+-- container of a group the label @testbed.group@ with the name of the group,
+-- and every group has a folder under the folder of the run.
 --
 -- = Clean-up without a reaper
 --
 -- A run removes its containers when the tests that use them end, even when
 -- they fail. A run that is killed cannot, so the first group of every run looks
--- for groups and folders of runs whose process is gone, and removes them. A
--- live run is never touched: its process exists, with the same start time.
+-- for groups and folders of runs whose process is gone, and removes them:
+-- Podman's pods, or the containers of Docker, which has no pods. A live
+-- run is never touched: its process exists, with the same start time.
 -- There is no reaper container to start, as the Docker world uses: the next
 -- run is the reaper.
 --
@@ -53,6 +55,7 @@ module Testbed.Container.Run
     UnsafeFolder (..),
     nextNumber,
     runLabel,
+    groupLabel,
 
     -- * Clean-up
     removeStale,
@@ -80,13 +83,19 @@ import System.FilePath ((</>))
 import System.IO (IOMode (..), hClose, openFile)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.User (getEffectiveUserID)
-import Testbed.Container.Command (engine)
+import Testbed.Container.Command (Engine (..), engine, whichEngine)
 import Testbed.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
 
 -- | The label that every group and container of a run carries, with the name
 -- of the run as its value.
 runLabel :: String
 runLabel = "testbed.run"
+
+-- | The label that every container of a group carries, with the name of the
+-- group as its value: how the containers of a group are found where the
+-- engine has no pods.
+groupLabel :: String
+groupLabel = "testbed.group"
 
 -- | The label and the default folder of podman-test, the old name of the
 -- library, whose dead runs 'removeStaleRuns' removes too. Remove this when
@@ -153,10 +162,13 @@ removeStale = do
 -- still runs.
 --
 -- It removes those of podman-test, the old name of the library, too: pods
--- with its label, and the folders under its default folder.
+-- with its label, and the folders under its default folder. Under Docker,
+-- which has no pods, it removes the containers of the runs instead.
 removeStaleRuns :: IO ()
 removeStaleRuns = do
-  forM_ [runLabel, legacyLabel] removePods
+  whichEngine >>= \case
+    Podman -> forM_ [runLabel, legacyLabel] removePods
+    Docker -> removeContainers
   privateBase >>= removeFolders
   -- the folder of podman-test, where it is the user's alone
   old <- defaultFolder legacyName
@@ -183,6 +195,21 @@ removeStaleRuns = do
             going <- alive name
             unless going . void $
               try @SomeException (engine ["pod", "rm", "--force", "--time", "0", pod])
+          _ -> return ()
+    -- every container of a run carries its label, those of groups and those
+    -- of fetches alike
+    removeContainers = do
+      names <-
+        lines
+          <$> engine ["ps", "--all", "--filter", "label=" <> runLabel, "--format", "{{.Names}}"]
+            `catch` \(_ :: SomeException) -> return []
+      forM_ names $ \c -> do
+        let labelOf = "{{index .Config.Labels \"" <> runLabel <> "\"}}"
+        label <- try @SomeException (engine ["container", "inspect", c, "--format", labelOf])
+        case label of
+          Right name | not (null name) -> do
+            going <- alive name
+            unless going . void $ try @SomeException (engine ["rm", "--force", c])
           _ -> return ()
     removeFolders base = do
       exists <- doesDirectoryExist base

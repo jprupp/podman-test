@@ -8,9 +8,9 @@
 --
 -- Tests of 'runTool' with @cat@, @touch@ and @sleep@ of coreutils, under both
 -- runners: as plain processes, from the programs of the machine, and in
--- Podman, from coreutils of the flake in @test\/flake@, which the cache of
--- nixpkgs has. The tests of Podman are pending where 'engineUsable' says
--- that it cannot run; the others need no Podman.
+-- a container, from coreutils of the flake in @test\/flake@, which the cache of
+-- nixpkgs has. The tests in containers are pending where 'engineUsable' says
+-- that no engine can run; the others need none.
 module Testbed.ToolSpec (spec) where
 
 import Control.Exception (bracket)
@@ -91,10 +91,10 @@ spec = do
           withInput $ \dir ->
             runTool (Processes Map.empty) (coreutil "cat") [] dir `shouldThrow` (== Unnamed "TEST_TOOL_cat")
 
-  describe "runTool in Podman" $ do
+  describe "runTool in a container" $ do
     usable <- runIO engineUsable
     case usable of
-      Left why -> it "needs Podman" (pendingWith why)
+      Left why -> it "needs a container engine" (pendingWith why)
       Right () -> do
         sharedTests Containers
 
@@ -105,7 +105,7 @@ spec = do
             err `shouldSatisfy` isInfixOf "Read-only"
             doesFileExist (dir </> "new.txt") `shouldReturn` False
 
-        it "refuses a folder that Podman cannot mount" $ do
+        it "refuses a folder that the engine cannot mount" $ do
           base <- runFolder
           runTool Containers (coreutil "cat") [] (base </> "a:b") `shouldThrow` \case
             UnmountableFolder _ -> True
@@ -114,5 +114,5 @@ spec = do
         it "gives up on a tool that does not end in time" $
           withInput $ \dir ->
             runTool Containers ((coreutil "sleep") {within = 1}) ["2"] dir `shouldThrow` \case
-              EngineTimedOut _ 1 -> True
+              EngineTimedOut _ _ 1 -> True
               _ -> False
