@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+This package is replaced by testbed (https://hackage.haskell.org/package/testbed); use that instead. Only the metadata changed: the version, the synopsis, the description and the repository URL.
+
 ## [0.1.0] - 2026-11-25
 
 ### Added

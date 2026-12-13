@@ -5,9 +5,11 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           podman-test
-version:        0.1.0
-synopsis:       Podman containers for tests, in parallel, reached through Unix sockets
-description:    Run the services that a test needs, such as a database or a node, in
+version:        0.1.1
+synopsis:       Replaced by testbed
+description:    This package is replaced by testbed (https://hackage.haskell.org/package/testbed); use that instead.
+                .
+                Run the services that a test needs, such as a database or a node, in
                 rootless Podman containers, from any test framework. Every run of the
                 tests has its own containers and its own folder of Unix sockets, so test
                 processes run in parallel without sharing ports. A service that listens
@@ -17,8 +19,8 @@ description:    Run the services that a test needs, such as a database or a node
                 by the next one.
 category:       Testing
 stability:      experimental
-homepage:       https://github.com/jprupp/podman-test#readme
-bug-reports:    https://github.com/jprupp/podman-test/issues
+homepage:       https://github.com/jprupp/testbed#readme
+bug-reports:    https://github.com/jprupp/testbed/issues
 author:         JP Rupp
 maintainer:     jprupp@protonmail.ch
 copyright:      (c) 2026 JP Rupp
@@ -31,7 +33,7 @@ extra-source-files:
 
 source-repository head
   type: git
-  location: https://github.com/jprupp/podman-test
+  location: https://github.com/jprupp/testbed
 
 library
   exposed-modules:
