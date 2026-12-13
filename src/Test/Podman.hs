@@ -12,16 +12,15 @@
 --
 -- = Purpose
 --
--- A test of code that talks to a real service is the one that finds what a
--- mock cannot: the protocol as the service speaks it, its errors, its
--- timing. Running the service in a container gives every test the same
--- version of it, on every machine. Doing that well takes more than
--- @podman run@: the containers have to go away when the test does, even when
--- it fails; tests that run in parallel must not meet; and the test has to
--- wait until the service answers. This library does those things, for any
--- test framework: it is plain 'IO', in the shape of 'Control.Exception.bracket'.
--- Where there is no Podman, as in the sandbox of a Nix build, "Test.Process"
--- runs the program as a plain process instead, and "Test.Backend" chooses.
+-- A test of code that talks to a real service finds what a mock cannot: the
+-- protocol as the service speaks it, its errors, its timing. A container gives
+-- every machine the same version of the service. But a test needs more than
+-- @podman run@: the containers must go away with the test, even when it
+-- fails; tests that run in parallel must not meet; and the test must wait
+-- until the service answers. This library does that, for any test framework:
+-- it is plain 'IO', in the shape of 'Control.Exception.bracket'. Where there
+-- is no Podman, as in the sandbox of a Nix build, "Test.Process" runs the
+-- program as a plain process instead, and "Test.Backend" chooses.
 --
 -- = Design
 --
@@ -44,9 +43,6 @@
 --   fetches it once into a volume, in a container, and every container of
 --   the program starts it from there on a small base image, so the machine
 --   needs Podman and no Nix ("Test.Podman.Flake").
---
--- * __Pods.__ The containers of a test are one pod: they share its network,
---   so they reach each other on @localhost@, and its folder of sockets.
 --
 -- * __Clean-up.__ A pod is removed when the action that uses it ends, however
 --   it ends, and the pods of runs that were killed are removed by the next
