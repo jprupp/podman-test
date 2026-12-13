@@ -4,9 +4,10 @@ name: CI
 # Haddock documentation, by the shared workflow of jprupp/tools:
 # .github/workflows/haskell-stack.yml there says more.
 #
-# The runners of GitHub have Podman, so the tests run their containers there
-# too. Where Podman cannot run, the tests that need it are pending, and say
-# why.
+# The runners of GitHub have Podman and Docker. The first job runs the tests
+# with the engine that the library chooses, Podman; the second runs them with
+# Docker (TESTBED_ENGINE=docker). Where no engine can run, the tests that need
+# one are pending, and say why.
 
 on:
   push:
@@ -17,3 +18,8 @@ on:
 jobs:
   stack:
     uses: jprupp/tools/.github/workflows/haskell-stack.yml@master
+
+  docker:
+    uses: jprupp/tools/.github/workflows/haskell-stack.yml@master
+    with:
+      env: TESTBED_ENGINE=docker
