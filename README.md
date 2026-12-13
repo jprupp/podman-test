@@ -3,26 +3,53 @@
 [![CI](https://github.com/jprupp/podman-test/actions/workflows/ci.yml/badge.svg)](https://github.com/jprupp/podman-test/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jprupp/podman-test/blob/master/LICENSE)
 
-Podman containers for the tests of Haskell programs. The services that a test
-needs, such as a database, a cache or a node, run in rootless containers for
-as long as the test does, and the test reaches them through Unix sockets. Tests
-that run in parallel never meet, a container never outlives its test, and a
-test starts only once its services answer. It works with any test framework:
-it is plain `IO`, in the shape of `bracket`.
+Podman containers for the tests of Haskell programs. The services a test
+needs, such as a database, a cache or a node, run in rootless containers for as
+long as the test does, and the test reaches them through Unix sockets. It is
+plain `IO`, in the shape of `bracket`, so it works with any test framework.
 
-Under Nix there is no container: the sandbox of a Nix build has no Podman, so
-there the library starts the program as a plain process, from its path in the
-Nix store, with the same care: a private folder, readiness, clean-up. One test
-runs either way: see [Plain processes](#plain-processes) and
-[Choosing the back end](#choosing-the-back-end).
+Who reads this: authors of Haskell test suites. Start with
+[Installation](#installation) and [Quick start](#quick-start).
 
 - [Changelog](https://github.com/jprupp/podman-test/blob/master/CHANGELOG.md)
 - [Report a bug](https://github.com/jprupp/podman-test/issues)
 
+## What it does
+
+A test that talks to a real service finds what a mock cannot: the protocol as
+the service speaks it, its errors, its timing. A container gives every machine
+the same service. But a test needs more than `podman run`, and this library
+adds it:
+
+- **Clean-up.** A pod is removed when its action ends, however it ends. A run
+  that is killed leaves its pods to the next run, which removes them: no helper
+  container is left to watch.
+- **No collisions.** Each pod has a folder of its own, mounted into its
+  containers at `/podman-test`, and each endpoint is a socket in it. Tests that
+  run at once never meet, and no port of the machine is taken. A pod whose
+  endpoints are all sockets has no network at all.
+- **Ready means ready.** A test gets its pod once every socket accepts
+  connections, or once whatever else you name holds.
+- **Explained failures.** When a pod is not ready or the action fails, the last
+  lines of each container's log go to the standard error.
+- **Pinned programs.** A container runs a program of a Nix flake (pinned by its
+  lock file), an image of a registry (pinned by its digest) or an image built
+  from a recipe (tagged by its hash). Concurrent processes fetch or build each
+  once.
+- **Safe defaults.** A container may use 512 MiB unless you say otherwise, and
+  every call to Podman has a deadline.
+
+[testcontainers](https://hackage.haskell.org/package/testcontainers) does much
+of this for Docker. This library is for rootless Podman, with Unix sockets in
+place of ports.
+
+Under Nix there is no Podman in the build sandbox. There the library starts the
+program as a plain process, from its path in the Nix store, with the same care,
+and one test runs either way: see [Plain processes](#plain-processes) and
+[Choosing the back end](#choosing-the-back-end).
+
 ## Contents
 
-- [Why podman-test](#why-podman-test)
-- [Design](#design)
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Endpoints](#endpoints)
@@ -36,66 +63,14 @@ runs either way: see [Plain processes](#plain-processes) and
 - [With hspec](#with-hspec)
 - [Requirements and limits](#requirements-and-limits)
 - [Troubleshooting](#troubleshooting)
-- [Podman inside a `stack --nix` shell](#podman-inside-a-stack---nix-shell)
 - [Module overview](#module-overview)
 - [Development](#development)
 - [License](#license)
 
-## Why podman-test
-
-A test of code that talks to a real service finds what a mock cannot: the
-protocol as the service speaks it, its errors, its timing. A container gives
-every test the same version of the service, on every machine. But a test needs
-more than `podman run`:
-
-- **The container must go away with the test**, also when the test fails, and
-  also when the test binary is killed.
-- **Tests that run at once must not meet.** Fixed ports collide, and random
-  ports collide too, now and then, and fail a test for no reason of its own.
-- **The test must wait until the service answers**, not until its container
-  has started.
-- **A failure must explain itself**: what the service printed is often the
-  only clue.
-
-[testcontainers](https://hackage.haskell.org/package/testcontainers) does much
-of this for Docker. This library is for Podman, rootless, with Unix sockets in
-place of ports, and with no helper container left running to clean up.
-
-## Design
-
-- **Unix sockets, not ports.** Each pod has a folder of its own on the host,
-  mounted into each of its containers at `/podman-test`, and each endpoint of a
-  service is a socket in it. Tests that run at once have folders of their own,
-  so their names never meet, and no port of the machine is taken. A pod whose
-  endpoints are all sockets has no network at all.
-- **TCP where a client needs it.** A service that only speaks TCP has its port
-  published on `127.0.0.1`, on a port that Podman picks, for a client that only
-  takes a host and a port. A pod runs the containers of its spec and nothing
-  else: no helper container, no image but your own.
-- **The next run is the reaper.** Every pod carries the name of its run: the
-  process ID and the start time of its process. A run removes its pods when its
-  tests end, and the first pod of every run removes the pods of runs whose
-  process is gone. No container is left running to watch.
-- **Ready means ready.** A test gets its pod once every socket accepts
-  connections, or once whatever else you name holds. A published port cannot
-  be tested by connecting to it from the host, so it needs a readiness that
-  you name.
-- **Programs of Nix flakes.** A test can name a program as an attribute of a
-  Nix flake, pinned by its lock file, instead of an image. Nix runs once, in a
-  container, and fetches the program into a volume; every container of the
-  program then starts from that volume on a small base image. Only Podman is
-  needed, and the binary is the one that a `nix build` of the flake gives.
-- **Pinned images.** An image of a registry is named by its digest; one built
-  from a recipe is tagged by the hash of the recipe. Eight processes that need
-  the same image pull or build it once.
-- **Safe defaults.** A container may use 512 MiB of memory unless you say
-  otherwise, every call to Podman has a deadline, and the logs of the
-  containers go to the standard error when something fails.
-
 ## Installation
 
-This README describes master. Hackage has only 0.1.0, whose API differs;
-until 0.3.x is released, pin the repository. In `stack.yaml`:
+This README describes master. Hackage has only 0.1.0, whose API differs, so
+pin the repository until 0.3 is released. In `stack.yaml`:
 
 ```yaml
 extra-deps:
@@ -103,8 +78,8 @@ extra-deps:
     commit: <a commit of master>
 ```
 
-(for Cabal, a `source-repository-package` stanza with the same location).
-Then add it to the dependencies of your test suite:
+(for Cabal, a `source-repository-package` stanza). Then add it to the
+dependencies of your test suite:
 
 ```yaml
 tests:
@@ -144,11 +119,11 @@ main = withContainer redis $ \p ->
     recv s 64 >>= C.putStrLn
 ```
 
-It prints `+PONG`. `withContainer` pulls the image if Podman does not have it,
-starts the container, waits until the socket accepts connections, runs the
-action, and removes the container, whatever the action does. In a real test,
-name the program as an attribute of a flake, or pin the image by its digest:
-see [What to run](#what-to-run-a-flake-or-an-image).
+It prints `+PONG`. `withContainer` pulls the image if Podman lacks it, starts
+the container, waits until the socket accepts connections, runs the action, and
+removes the container, whatever the action does. In a real test, name a flake
+program or pin the image by its digest: see
+[What to run](#what-to-run-a-flake-or-an-image).
 
 ## Endpoints
 
@@ -160,26 +135,25 @@ An endpoint is how a test reaches a service, and its name names its socket.
 | `Native "db"` | listens on the socket `socketInside "db"`, which is `/podman-test/db.sock` | `UnixSocket` in the folder of the pod |
 | `Published "db" 5432` | listens on TCP port 5432 | `TcpPort "127.0.0.1"` and a port that Podman picked |
 
-`connectTo` opens a socket to an `Address`, and `sockAddr` gives it as the
-`network` package takes it, for a client library that takes a `SockAddr`. A
-client that takes the path of a Unix socket, such as hedis, takes the
-`FilePath` of a `UnixSocket`.
+`connectTo` opens a socket to an `Address`, and `sockAddr` gives it as a
+`SockAddr` of the `network` package. A client that takes the path of a Unix
+socket, such as hedis, takes the `FilePath` of a `UnixSocket`.
 
-**Native** is the best when the service can do it: nothing stands between the
-test and the service. The service makes the socket as the user that it runs as
-in its container, which is not the user of the tests, so it has to make it open
-to everyone, as Redis does with `--unixsocketperm 777`.
+**Native** is the best choice when the service can do it: nothing stands
+between the test and the service. The service makes the socket as the user it
+runs as in its container, which is not the user of the tests, so it must make
+it open to everyone, as Redis does with `--unixsocketperm 777`.
 
-**Published** is for services that only listen on TCP, and for clients that
-only take a host and a port. The pod then has a network, which it does not
-need otherwise. Podman publishes the port on `127.0.0.1`, on a port that it
-picks, and `address` says which. The pod must say how it is ready, with
-`LogLine`, `Succeeds` or `Probe`: see [Readiness](#readiness).
+**Published** is for services that only listen on TCP and for clients that only
+take a host and a port. The pod then has a network. Podman publishes the port
+on `127.0.0.1`, on a port it picks, and `address` says which. The pod must say
+how it is ready, with `LogLine`, `Succeeds` or `Probe`: see
+[Readiness](#readiness).
 
 ## Pods of several containers
 
 The containers of a pod share its network, so they reach each other on
-`localhost`, and its folder of sockets. A client next to a server:
+`localhost`, and its folder of sockets. A server with a client next to it:
 
 ```haskell
 pair :: PodSpec
@@ -193,10 +167,10 @@ pair =
         { entrypoint = Just "sh", command = ["-c", "while :; do sleep 3600; done"] }
 ```
 
-`exec p "client" [...]` runs a command in a container of the pod and gives what
-it printed, and `logs p "server"` gives the log of one. Without `outgoing =
-True`, a pod with sockets only has no network beyond itself, so a test cannot
-reach the Internet by mistake.
+`exec p "client" [...]` runs a command in a container of the pod and returns
+what it printed; `logs p "server"` returns the log of one. Unless you set
+`outgoing = True`, a pod with sockets only has no network beyond itself, so a
+test cannot reach the Internet by mistake.
 
 ## Readiness
 
@@ -208,27 +182,26 @@ with `BadSpec` otherwise.
 
 | Readiness | Holds when |
 | --- | --- |
-| `Accepts "db"` | the `Native` endpoint accepts a connection from the tests. Refused for a `Published` endpoint: the port forwarder of Podman accepts a connection from the host at once, before the service listens, and then resets it, so a connection proves nothing |
+| `Accepts "db"` | the `Native` endpoint accepts a connection. Refused for a `Published` endpoint: Podman's port forwarder accepts a connection at once, before the service listens, so a connection proves nothing |
 | `LogLine "db" "ready to accept"` | the log of the container has the text |
 | `Succeeds "db" ["pg_isready"]` | the command succeeds in the container |
 | `Probe "the schema is loaded" check` | `check :: Pod -> IO Bool` says so |
 
-A container that stops before its pod is ready stops the wait at once, with
+A container that stops before its pod is ready ends the wait at once, with
 `Stopped`. A pod that is not ready in time throws `NotReady`, which says what
-did not hold. Either way, the last lines of the log of each container go to the
-standard error.
+did not hold.
 
 ## What to run: a flake or an image
 
 A container runs one of three things:
 
-1. **A program of a Nix flake** (`Flake`), the recommended way: the program is
-   defined once, pinned by the flake's lock file.
+1. **A program of a Nix flake** (`Flake`), the recommended way: defined once,
+   pinned by the flake's lock file, and the same binary that `nix build` gives.
 2. **An image of a registry** (`Registry`), pinned by its digest.
-3. **An image built from a Containerfile** (`Built`), tagged by the hash of
-   its recipe.
+3. **An image built from a Containerfile** (`Built`), tagged by the hash of its
+   recipe.
 
-The two ways with images need nothing but Podman, and know nothing of Nix.
+Only Podman is needed; the machine need not have Nix.
 
 ### A program of a flake
 
@@ -247,44 +220,36 @@ valkey =
 
 The flake is a folder of the machine (`test/flake`) or a reference that Nix
 fetches (`github:owner/repo/REV`). The attribute is what `nix build
-FLAKE#ATTRIBUTE` takes, and the program is its path in the output. The
-program is the entry point of the container, and `command` holds its
-arguments.
-
-How it runs, without Nix on the machine:
+FLAKE#ATTRIBUTE` takes, and the program is its path in the output. The program
+is the entry point of the container, and `command` holds its arguments.
 
 - **Fetch once.** The first pod of a run that needs the program starts a
   container of the official Nix image, pinned by its digest, with the flake's
-  folder mounted read-only and a named volume, `podman-test-nix-…`, on
-  `/nix`. Nix fetches the program into the volume from the binary caches. A
-  process does this once for each program; processes that start together take
-  turns, and the later ones find the program there.
+  folder mounted read-only and a named volume, `podman-test-nix-…`, on `/nix`.
+  Nix fetches the program into the volume. Each process does this once per
+  program; processes that start together take turns, and the later ones find
+  the program there.
 - **Start many.** Every container of the program runs a small BusyBox image,
   pinned by its digest, with the volume mounted read-only, and starts the
-  program from its path in the Nix store, with no Nix step. Endpoints and
-  readiness are those of any container.
+  program from its path in the Nix store, with no Nix step.
 
-The store path is the one that `nix build` of the flake gives, so the tests
-run the same binary on every machine.
-
-**The binary caches** are the flake's own: Nix accepts the `substituters`,
+**Binary caches** are the flake's own: Nix accepts the `substituters`,
 `extra-substituters` and trusted public keys of its `nixConfig`, and the cache
 of nixpkgs is there by default. The library names no cache.
 
-**Building.** By default Nix may compile what no cache has, for derivations of
-your own. Set `builds = BuildsRefused` for programs that a cache must hold:
-then a missing cache entry fails at once, with `FetchFailed` and Nix's "local
-builds are disabled", and never turns a test run into an hour of compiling.
+**Building.** By default Nix may compile what no cache has. Set `builds =
+BuildsRefused` for programs that a cache must hold: a missing cache entry then
+fails at once with `FetchFailed` ("local builds are disabled") instead of
+compiling for an hour.
 
-**The costs.** The Nix image is pulled once. The volume holds a copy of the
-image's own `/nix`, the flake's inputs and the programs. The network is needed
-on the first run only: later fetches find everything in the volume.
-`podman volume rm` gives the space back, and the next run fills the volume
-again.
+**Costs.** The Nix image is pulled once. The volume holds a copy of the image's
+own `/nix`, the flake's inputs and the programs. The network is needed on the
+first run only. `podman volume rm` gives the space back; the next run fills the
+volume again.
 
-**Limits.** A folder is fetched as a `path:` flake, with all its files, so
-keep it small: it is labelled for SELinux as shared (`:z`), which visits every
-file. Its lock file must be up to date, as the folder is read-only to Nix.
+**Limits.** A folder is fetched as a `path:` flake, with all its files, so keep
+it small: it is labelled for SELinux as shared (`:z`), which visits every file.
+Its lock file must be up to date, as the folder is read-only to Nix.
 
 ### Images
 
@@ -307,17 +272,16 @@ nodeImage =
       }
 ```
 
-An image that the machine has already, such as one that a script of the
-package built, is named like one of a registry, by its reference:
-`Registry "localhost/NAME:TAG"`. Podman has it, so nothing is pulled. When it
-is missing, the pull fails and so does the pod: check with
-`podman image exists` first to skip the tests instead.
+An image the machine already has is named like one of a registry:
+`Registry "localhost/NAME:TAG"`. Nothing is pulled. If it is missing, the pull
+fails and so does the pod; check with `podman image exists` first to skip the
+tests instead.
 
 A built image is tagged `localhost/NAME:HASH`, with a hash of the recipe and its
-files: a change of the recipe is a new image, and an old branch still finds its
-own. Pulling and building take a lock of the machine, so processes that start
-together wait for the first instead of doing the work again. Images are never
-removed by the library; `podman image prune` removes the old ones.
+files: a changed recipe is a new image, and an old branch still finds its own.
+Pulling and building take a lock of the machine, so processes that start
+together wait for the first. The library never removes images;
+`podman image prune` does.
 
 ## Parallel runs and clean-up
 
@@ -329,19 +293,20 @@ the start time of its process. Its pods are `pt-RUN-N-NAME`, its containers
 $XDG_RUNTIME_DIR/podman-test/RUN/N/ENDPOINT.sock
 ```
 
-So a test binary can run its tests in several threads, and a tool can run it as
-several processes at once, as
-[haskell-dev](https://github.com/jprupp/tools) does: nothing is shared. A pod is
-removed when its action ends. When a run is killed, its pods stay until the
-first pod of a later run removes them, with their folders. Nothing of a run
-whose process still exists is ever removed.
+`PODMAN_TEST_DIR` chooses another base folder; the library makes it private to you.
+
+So a test binary can run its tests in several threads, and a tool such as
+[haskell-dev](https://github.com/jprupp/tools) can run it as several processes
+at once: nothing is shared. A pod is removed when its action ends. When a run
+is killed, its pods stay until the first pod of a later run removes them, with
+their folders. Nothing of a run whose process still exists is ever removed.
 
 ## Plain processes
 
 `Test.Process` runs a program as a plain process for as long as an action, as
 `withPod` runs a pod. It is the back end for the sandbox of a Nix build, which
-has the program among its inputs but has no Podman, and it imports nothing
-about Podman. Under Nix, the library starts plain processes and no container.
+has the program among its inputs but no Podman. It imports nothing about
+Podman.
 
 ```haskell
 import Test.Address (connectTo)
@@ -362,46 +327,44 @@ main = withProgram (echo "/nix/store/...-python3/bin/python3") $ \r -> do
   ...
 ```
 
-- **The program is named by its absolute path**, never looked up on the
-  `PATH`: under Nix, a path of the store, which names one build exactly. It is
-  asked its version first, and a version other than the one you expect is an
-  error (`WrongVersion`). `NoVersionCheck` says, explicitly, that a program
-  cannot be asked.
+- **Absolute path, version checked.** The program is named by its absolute
+  path, never looked up on the `PATH`: under Nix, a path of the store, which
+  names one build exactly. It is asked its version first, and another version
+  than the one you expect is an error (`WrongVersion`). `NoVersionCheck` says
+  explicitly that a program cannot be asked.
 - **A private folder.** Each program runs in a folder of its own, open to you
   alone, which is its working folder and its `HOME`, and is removed when the
   action ends.
 - **A socket first, else a random port.** `ListenOnSocket` puts the socket in
   the folder. `ListenOnLoopback` gives the program a port of `127.0.0.1` that
   the system chose a moment before; if another process took it meanwhile, the
-  program fails to bind, says so in its output, which `portTaken` recognises,
-  and is started again on another port, five times at most.
+  program fails to bind, `portTaken` recognises that in its output, and the
+  program starts again on another port, five times at most.
 - **Secrets off the command line**, which every user of the machine can read
   with `ps`: give a password in the program's `environment`, or in one of its
   `files`, which are written into its folder before it starts, open to you
   alone, and named in its `arguments`.
-- **Ready means ready, with no sleeps.** `ReadyOnLine` waits for a line of its
-  output, `ReadyOnConnect` for its address to accept a connection, and
-  `ReadyOnProbe` for a check of yours. A connection or a check that fails is
-  tried again at once, with no pause to guess at; the only clock is
-  `readyWithin`, the most it may take. A program that ends before it is ready
-  is reported at once, with its last lines.
-- **Stopped with its children**: it runs in a process group of its own, which
+- **Ready means ready, with no sleeps.** `ReadyOnLine` waits for a line of the
+  output, `ReadyOnConnect` for the address to accept a connection, and
+  `ReadyOnProbe` for a check of yours. A failed connection or check is tried
+  again at once; the only clock is `readyWithin`, the most the wait may take. A
+  program that ends before it is ready is reported at once, with its last lines.
+- **Stopped with its children.** It runs in a process group of its own, which
   gets `SIGTERM`, and `SIGKILL` after `stopWithin` seconds. If the action
   throws, the last lines of its output go to the standard error.
-- **Restarts and crashes**: `restartProgram` and `crashProgram` start it again
+- **Restarts and crashes.** `restartProgram` and `crashProgram` start it again
   on the same address, after a clean stop or after `SIGKILL`.
 - **Crashed runs.** A run records each of its processes, with its start time,
-  in its folder under `$XDG_RUNTIME_DIR/test-process` (or `test-process-UID`
-  in the temporary folder, or `TEST_PROCESS_DIR`). The first program of the
-  next run kills the processes of runs that are gone, if they still have the
-  recorded start time, so a process that got the number of a dead one is
-  never touched, and removes their folders. This reads `/proc`: it is for
-  Linux.
+  in its folder under `$XDG_RUNTIME_DIR/test-process` (or `test-process-UID` in
+  the temporary folder, or `TEST_PROCESS_DIR`). The first program of the next
+  run kills the processes of runs that are gone, if they still have the
+  recorded start time, and removes their folders. This reads `/proc`: Linux
+  only.
 
 ## Choosing the back end
 
-`Test.Backend` chooses, once for a run, between plain processes and pods. You
-name, for each program your tests need, an environment variable that holds its
+`Test.Backend` chooses, once per run, between plain processes and pods. For
+each program your tests need, you name an environment variable that holds its
 path in the Nix store; your flake sets them in its check phase and its
 development shell.
 
@@ -422,19 +385,19 @@ spec = do
     withService backend redis $ \address -> ...
 ```
 
-A `Service` holds both ways of running one program, the program from its path
-and the pod, and `withService` gives the action its address either way. A test
-that needs more of its back end, such as a restart, matches on the `Backend`
-and calls that back end itself. The names of the variables are yours: the
-library knows nothing about the programs of a package.
+A `Service` holds both ways of running one program, the path and the pod, and
+`withService` gives the action its address either way. A test that needs more,
+such as a restart, matches on the `Backend` and calls that back end itself. The
+names of the variables are yours: the library knows nothing about your
+programs.
 
 ## A program run once
 
 A service runs for as long as an action. A tool runs and ends: a validator, a
-linter, a converter that a test calls on a file and whose verdict it reads.
-`Test.Tool` runs one the way `withService` runs a service, from the `Backend`
-that `chooseBackend` chose, so that the test needs neither a program on the
-`PATH` nor a skip when it is missing.
+linter or a converter that a test calls on a file, and whose verdict it reads.
+`Test.Tool` runs one on the `Backend` that `chooseBackend` chose, as
+`withService` does, so the test needs no program on the `PATH` and never skips
+because one is missing.
 
 ```haskell
 import Test.Backend
@@ -460,16 +423,16 @@ spec = do
 | plain processes | the absolute path in the variable, as a process in the folder |
 | Podman | the program of the flake, fetched once, with `podman run --rm` on the small base image: the volume of Nix read-only on `/nix`, no network, and the folder read-only at the same path inside, which is also the working folder |
 
-The folder is at the same path in both, so the arguments that name its files
-mean the same. It is read-only in a container: a tool puts its answer on its
-standard output. A tool that fails is an answer: read its exit code. A tool
-that does not end in `within` seconds (ten minutes unless you change the
-field) throws `ToolTimedOut`, or `PodmanTimedOut` in a container.
+The folder is at the same path in both, so arguments that name its files mean
+the same. It is read-only in a container: a tool puts its answer on its
+standard output. A tool that fails gives an answer: read its exit code. A tool
+that does not end in `within` seconds (ten minutes unless you change the field)
+throws `ToolTimedOut`, or `PodmanTimedOut` in a container.
 
 ## With hspec
 
 `podmanUsable` says whether Podman can run here, and why not, so that a machine
-without it runs the other tests and says what it left out:
+without it runs the other tests and reports what it left out:
 
 ```haskell
 spec :: Spec
@@ -481,7 +444,7 @@ spec = do
       Right () -> withContainer redis $ \p -> ...
 ```
 
-Set `PODMAN_TEST_SKIP` to skip them on purpose. To share one pod between the
+Set `PODMAN_TEST_SKIP` to skip them on purpose. To share one pod among the
 tests of a group, use hspec's `aroundAll`:
 
 ```haskell
@@ -494,31 +457,40 @@ aroundAll (withContainer redis) $
 - **Podman 4 or later, rootless, on Linux.** The user needs subordinate IDs
   (`/etc/subuid` and `/etc/subgid`), as every rootless Podman does.
 - **SELinux** is fine: the folder of sockets is mounted with the shared label.
-- **Nix builds** work; for Podman inside a `stack --nix` shell see
-  [Podman inside a `stack --nix` shell](#podman-inside-a-stack---nix-shell).
-- **Programs of flakes** need the network on their first run, to fetch the
-  Nix image and the programs, and room for the volume of Nix: see
-  [A program of a flake](#a-program-of-a-flake).
+- **Nix builds** use plain processes: see [Plain processes](#plain-processes).
+- **Programs of flakes** need the network on their first run, and room for the
+  volume of Nix: see [A program of a flake](#a-program-of-a-flake).
 - **macOS**: Podman runs its containers in a virtual machine, whose shared
   folders do not carry sockets. Use `Published` endpoints there.
 - **Permissions.** Rootless Podman maps root of a container to you, and its
   other users to subordinate IDs that are not you. A native socket is made by
-  the service as its own user, so it must be open to everyone, and the folder of
-  each pod is open to everyone so that the service can make it there. Other
-  users of the machine are kept out by the base folder above them all,
-  which is yours alone: made with no access for anyone else, and refused,
-  with `UnsafeFolder`, if another user made it first or it is a link. That
-  matters for `/tmp/podman-test-UID` and for `PODMAN_TEST_DIR`; the default,
-  under `$XDG_RUNTIME_DIR`, is private already.
+  the service as its own user, so it must be open to everyone, and so is the
+  folder of each pod. Other users of the machine are kept out by the base
+  folder above them all, which is yours alone: made with no access for anyone
+  else, and refused, with `UnsafeFolder`, if another user made it first or it
+  is a link. That matters for `/tmp/podman-test-UID` and for `PODMAN_TEST_DIR`;
+  the default, under `$XDG_RUNTIME_DIR`, is private already.
 - **Services without passwords.** A port of `127.0.0.1` can be reached by any
   user of the machine, whether Podman publishes it or a plain process listens
-  on it. Give each service that has authentication a password of its own,
-  chosen at random by the test, in a variable or a file, never on a command
-  line. A service with no authentication of its own has no such protection:
-  prefer a socket for it.
+  on it. Give each service that has authentication a random password of its
+  own, in a variable or a file, never on a command line. A service with no
+  authentication has no such protection: prefer a socket for it.
 - **Paths of sockets** are at most 107 bytes on Linux. The folder is short, but
-  a long name of an endpoint can still pass it; the library says so before it
+  a long endpoint name can still pass the limit; the library says so before it
   starts anything.
+
+### Podman inside a `stack --nix` shell
+
+`stack --nix` builds and tests in a pure Nix shell: it keeps the files of the
+machine, but leaves only packages of Nix on the `PATH`. The machine's Podman is
+the one to use there: rootless Podman needs the setuid programs `newuidmap` and
+`newgidmap`, and nothing in the store of Nix can be setuid. So the library
+looks for `podman` on the `PATH`, then in `/usr/bin`, `/usr/local/bin` and
+NixOS's `/run/current-system/sw/bin`; `PODMAN_TEST_PODMAN` names another. It
+runs Podman with the folders of the machine at the end of its `PATH` (NixOS's
+`/run/wrappers/bin` first) and without `LD_LIBRARY_PATH` and `LD_PRELOAD`, so a
+program of the machine does not load the libraries of the shell. Nothing has to
+change in `stack.yaml`. `podmanPath` says which Podman a run uses.
 
 ## Troubleshooting
 
@@ -530,41 +502,22 @@ aroundAll (withContainer redis) $
   `readyWithin` gives a slow service more time.
 - **Connection refused on a `Native` socket**: the service made it for its own
   user only. Make it open to everyone, or use a `Published` port.
-- **Another folder for the sockets**: set `PODMAN_TEST_DIR`. It is made
-  private to you, and refused if it belongs to someone else.
-- **`UnsafeFolder`**: the base folder is not yours alone, as when another
-  user made `/tmp/podman-test-UID` before you. Remove it, or choose another
-  with `PODMAN_TEST_DIR`.
-- **`FetchFailed`**: Nix could not fetch a program of a flake; the last lines
-  it printed follow. "local builds are disabled" means that no cache has the
+- **`UnsafeFolder`**: the base folder is not yours alone, as when another user
+  made `/tmp/podman-test-UID` before you. Remove it, or choose another with
+  `PODMAN_TEST_DIR` (`TEST_PROCESS_DIR` for plain processes).
+- **`FetchFailed`**: Nix could not fetch a program of a flake; the last lines it
+  printed follow. "local builds are disabled" means that no cache has the
   program and `builds` is `BuildsRefused`: add the cache to the flake's
   `nixConfig`, or allow building.
-- **What a run left**: `podman pod ps --filter label=podman-test.run`, and
-  `podman ps -a --filter label=podman-test.run` for the standalone containers
-  of fetches and tools.
+- **What a run left behind**: `podman pod ps --filter label=podman-test.run`,
+  and `podman ps -a --filter label=podman-test.run` for the standalone
+  containers of fetches and tools.
 - **`WrongVersion`**: the program is not the build your tests expect. Under
   Nix, the flake's input changed; elsewhere, the variable names another file.
-- **`SomeSet`**: a shell sets some of the variables of the programs and not
-  the others. Set all of them, or none.
-- **`NoBackend`**: no variable is set and Podman cannot run. Run the tests
-  under the flake (`nix build`, or `nix develop`), or set up Podman.
-
-## Podman inside a `stack --nix` shell
-
-`stack --nix` builds and tests in a pure Nix shell: it keeps the files of
-the machine, but leaves only packages of Nix on the `PATH`, so a test would
-not find the machine's Podman there. The machine's Podman is the one to use:
-rootless Podman needs `newuidmap` and `newgidmap`, which must be setuid, and
-nothing in the store of Nix can be.
-
-So the library looks for `podman` on the `PATH`, then in `/usr/bin`,
-`/usr/local/bin` and NixOS's `/run/current-system/sw/bin`, and
-`PODMAN_TEST_PODMAN` names another. It runs it with the folders of the
-machine at the end of its `PATH`, NixOS's setuid wrappers in
-`/run/wrappers/bin` first, so that Podman finds its helpers, and without
-`LD_LIBRARY_PATH` and `LD_PRELOAD`, so that a program of the machine does not
-load the libraries of the shell. Nothing has to change in `stack.yaml`.
-`podmanPath` says which Podman a run uses.
+- **`SomeSet`**: a shell sets some of the variables of the programs and not the
+  others. Set all of them, or none.
+- **`NoBackend`**: no variable is set and Podman cannot run. Run the tests under
+  the flake (`nix build`, or `nix develop`), or set up Podman.
 
 ## Module overview
 
@@ -585,30 +538,28 @@ load the libraries of the shell. Nothing has to change in `stack.yaml`.
 
 The loop between two commits is `haskell-dev`, from
 [jprupp/tools](https://github.com/jprupp/tools), on your `PATH`. Its settings
-for this package are in `haskell-dev.toml`: `builder = "nix"`, so it builds
-with Cabal in the Nix development shell of the flake.
+for this package are in `haskell-dev.toml`: `builder = "nix"`, so it builds with
+Cabal in the Nix development shell of the flake.
 
 ```sh
 haskell-dev build          # build without optimisation
-haskell-dev test           # the tests in several processes at once
+haskell-dev test           # the tests, in several processes at once
 haskell-dev docs           # build the documentation and check its comments
 ```
 
 Between releases that is the one pass of the tests to run. Stack, plain Cabal
-and `nix build` run the suite only before a release: `--stack` and `--cabal`
-on the command line select the first two. Do not mix the kinds of build in one
-folder: the flags differ, so each switch compiles everything again.
+and `nix build` run the suite only before a release (`--stack` and `--cabal`
+select the first two). Do not mix kinds of build in one folder: each switch
+compiles everything again.
 
-The tests of pods start containers, so they run for real only where Podman is.
-The tests of plain processes and of the choice of a back end need no Podman,
-and run everywhere. In the sandbox of a Nix build, the flake sets
-`PODMAN_TEST_SKIP`, so the tests of pods are pending there without asking
-Podman, and `TEST_PROCESS_PYTHON`, the Python of nixpkgs that the tests of
-plain processes run, which makes it an input of the build. Elsewhere those
-tests take the first `python3` on the `PATH`, and are pending where there is
-none.
+The tests of pods start containers, so they run only where Podman is. The tests
+of plain processes and of the choice of a back end need no Podman. In the
+sandbox of a Nix build the flake sets `PODMAN_TEST_SKIP`, so the tests of pods
+are pending, and `TEST_PROCESS_PYTHON`, the Python of nixpkgs that the tests of
+plain processes run. Elsewhere those tests take the first `python3` on the
+`PATH`, and are pending where there is none.
 
-The release builders, each in one line:
+The release builders:
 
 ```sh
 nix build             # builds the library and runs its tests in Nix's sandbox
@@ -618,17 +569,16 @@ stack test            # on the snapshot of stack.yaml; cabal test works too
 
 To use the package from another flake, add
 `inputs.podman-test.url = "github:jprupp/podman-test";` and take
-`podman-test.packages.${system}.default`. `flake.nix` names the project's
-binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user
-it trusts, or with `--accept-flake-config`. Nix sees only the files that git
-knows: `git add -N` a new file before a build. The `.cabal` file is in the
-repository, generated from `package.yaml` by hpack.
+`podman-test.packages.${system}.default`. `flake.nix` names the project's binary
+cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user it
+trusts, or with `--accept-flake-config`. Nix sees only the files that git
+knows: `git add -N` a new file before a build. The `.cabal` file is generated
+from `package.yaml` by hpack and kept in the repository.
 
 CI builds and tests every change with Stack, against the libraries of Ubuntu,
-through the workflow that the Haskell packages of jprupp share. Format the code
-with `haskell-format` (ormolu). Changes are described in
-[CHANGELOG.md](CHANGELOG.md), and contributions are welcome as pull requests on
-GitHub.
+through the workflow that jprupp's Haskell packages share. Format the code with
+`haskell-format` (ormolu). Describe each change in [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome as pull requests on GitHub.
 
 ## License
 
