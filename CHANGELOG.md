@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## [0.3.1] - Unreleased
 
+### Removed
+- `programOutput` and `endpointName` are no longer exported (nothing outside
+  the package used them).
+
 ### Added
 - `Test.Tool`: a program run once, with arguments and a folder of input files,
   giving its exit code, standard output and standard error (`runTool`). It is
@@ -38,8 +42,8 @@ and this project adheres to the
   another port, five times at most, when the port was taken), gets its secrets
   in variables or in files of its folder open to the user alone, never on its
   command line, and is ready by a line of its output, a connection or a probe,
-  with no sleeps. It is stopped with its process group however the action
-  ends, and the next run kills what a crashed run left behind, checking the
+  with no sleeps in `Test.Process`. It is stopped with its process group
+  however the action ends, and the next run kills what a crashed run left behind, checking the
   start time of each process first. Linux only. The module imports nothing
   about Podman.
 - `Test.Backend`, the choice between the two back ends from environment

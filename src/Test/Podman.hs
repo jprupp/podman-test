@@ -119,7 +119,6 @@ module Test.Podman
     ContainerSpec (..),
     container,
     Endpoint (..),
-    endpointName,
     socketFolder,
     socketInside,
 
@@ -166,7 +165,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, SomeException, bracket, bracketOnError, onException, throw, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Char (isAsciiLower, isDigit)
+import Data.Char (isDigit)
 import Data.List (isInfixOf, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -182,6 +181,7 @@ import Test.Podman.Command (PodmanError (..), podman, podmanPath, podmanStatus, 
 import Test.Podman.Flake (FlakeError (..), nixVolume, realise)
 import Test.Podman.Image (Builds (..), FlakeProgram (..), Image (..), ImageSpec (..), ensureImage, flakeProgram)
 import Test.Podman.Run (UnsafeFolder (..), nextNumber, removeStale, runFolder, runLabel, runName)
+import Test.Process.Run (goodName)
 
 -------------------------------------------------------------------------------
 -- Specs
@@ -403,7 +403,6 @@ check spec
           "is a published port, which accepts a connection from the host before the service listens:",
           "set ready to LogLine, Succeeds or Probe, not Accepts"
         ]
-    goodName s = not (null s) && all (\c -> isAsciiLower c || isDigit c || c == '-') s
     badName what n = Left ("the " <> what <> " name " <> show n <> " is not lowercase letters, digits and dashes")
     dups xs = [x | x <- nub xs, length (filter (== x) xs) > 1]
 

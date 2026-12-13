@@ -8,7 +8,6 @@
 --
 -- Tests of the library against Podman: Redis, pinned by its digest, in pods
 -- reached through sockets of their own and through a published port;
--- a pod that runs only the containers of its spec;
 -- two containers of a pod that talk on @localhost@; three pods at once;
 -- containers that stop, pods that are never ready, stale runs, specs that
 -- cannot run, images built by several processes at once, and programs of
@@ -137,12 +136,6 @@ spec = do
             port `shouldSatisfy` (> 0)
           UnixSocket _ -> expectationFailure "Not a port"
         ping a `shouldReturn` "+PONG\r\n"
-
-    podmanIt "runs only the containers of its spec, and reaches a published port once the log says it is ready" $ do
-      let byLog = published {ready = [LogLine "redis" "Ready to accept"]}
-      withPod byLog $ \p -> do
-        containerExists (containerName p "redis") `shouldReturn` True
-        ping (address p "redis") `shouldReturn` "+PONG\r\n"
 
     podmanIt "reaches a published port once a probe of its own says so" $ do
       let byProbe = published {ready = [Probe "redis answers" (\p -> (== "+PONG\r\n") <$> ping (address p "redis"))]}

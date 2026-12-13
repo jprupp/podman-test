@@ -60,7 +60,7 @@
 --   reported at once, with its last lines of output.
 --
 -- * __Stopped with its children.__ A program runs in a process group of its
---   own. At the end it gets @SIGTERM@, and the group @SIGKILL@ if it is still
+--   own. At the end its group gets @SIGTERM@, and @SIGKILL@ if it is still
 --   there after 'stopWithin' seconds.
 --
 -- * __Clean-up of crashed runs.__ A run that is killed cannot stop its
@@ -120,7 +120,6 @@ module Test.Process
     Running,
     programAddress,
     programPlace,
-    programOutput,
     signalProgram,
     restartProgram,
     crashProgram,
@@ -155,7 +154,7 @@ import Control.Exception
     try,
   )
 import Control.Monad (forM_, unless, void, when)
-import Data.Char (isAsciiLower, isDigit)
+import Data.Char (isDigit)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, isSuffixOf, stripPrefix, tails)
 import Network.Socket
@@ -205,7 +204,7 @@ import System.Process
   )
 import System.Timeout (timeout)
 import Test.Address (Address (..), connectTo)
-import Test.Process.Run (alive, privateFolder, runName, startTime)
+import Test.Process.Run (alive, goodName, privateFolder, runName, startTime)
 
 -------------------------------------------------------------------------------
 -- Programs
@@ -449,7 +448,6 @@ check spec
           if runnable then return (Right ()) else bad (spec.executable <> " may not be run")
   where
     bad = return . Left
-    goodName s = not (null s) && all (\c -> isAsciiLower c || isDigit c || c == '-') s
 
 -- | Whether a name is the name of a file in a folder: not empty, without a
 -- @\/@, and neither @.@ nor @..@.

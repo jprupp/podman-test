@@ -33,6 +33,7 @@ module Test.Process.Run
     runName,
     alive,
     startTime,
+    goodName,
 
     -- * Private folders
     privateFolder,
@@ -43,7 +44,7 @@ where
 import Control.Exception (Exception, SomeException, evaluate, throwIO, try)
 import Control.Monad (unless, when)
 import Data.Bits ((.&.))
-import Data.Char (isDigit)
+import Data.Char (isAsciiLower, isDigit)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Error (isAlreadyExistsError)
@@ -61,13 +62,19 @@ import System.Posix.Process (getProcessID)
 import System.Posix.User (getEffectiveUserID)
 
 -- | The name of this run: its process ID and the start time of its process,
--- joined by a dash, as in @4242-918273@.
+-- joined by a dash, as in @4242-918273@. Where there is no @\/proc@ the start
+-- time is @0@.
 runName :: String
 runName = unsafePerformIO $ do
   pid <- show <$> getProcessID
   started <- maybe "0" id <$> startTime pid
   return (pid <> "-" <> started)
 {-# NOINLINE runName #-}
+
+-- | Whether a name is made of lowercase letters, digits and dashes, and not
+-- empty: the names of pods, containers, endpoints and programs.
+goodName :: String -> Bool
+goodName s = not (null s) && all (\c -> isAsciiLower c || isDigit c || c == '-') s
 
 -- | The start time of a process, in the clock ticks since the boot of the
 -- machine that the kernel counts, if the process exists and the system has
