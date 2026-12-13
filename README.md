@@ -38,6 +38,7 @@ runs either way: see [Plain processes](#plain-processes) and
 - [Nix](#nix)
 - [Troubleshooting](#troubleshooting)
 - [Module overview](#module-overview)
+- [Building and testing](#building-and-testing)
 - [Development](#development)
 - [License](#license)
 
@@ -571,7 +572,7 @@ Podman a run uses.
 
 ## Building and testing
 
-The package builds with Nix, Stack and Cabal. Its tests of pods start containers, so they run for real only where Podman is: with Stack or Cabal on your machine. Its tests of plain processes and of the choice of a back end need no Podman, and run everywhere.
+The package builds with Nix, Stack and Cabal. Its tests of pods start containers, so they run for real only where Podman is: in the development shell, with Stack or with Cabal on your machine. Its tests of plain processes and of the choice of a back end need no Podman, and run everywhere.
 
 In the sandbox of a Nix build, the flake sets `PODMAN_TEST_SKIP`, so the tests of pods are pending there without asking Podman, and `TEST_PROCESS_PYTHON`, the Python of nixpkgs that the tests of plain processes run, which makes it an input of the build. Elsewhere those tests take the first `python3` on the `PATH`, and are pending where there is none.
 
@@ -591,28 +592,27 @@ nix develop -c cabal haddock   # the Haddock pages
 
 **With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the repository (generated from `package.yaml` by hpack).
 
-**The project's own checks** run on Stack, because `haskell-dev.toml` says `builder = "stack"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build, run the tests on real containers and check the comments. `--cabal` on the command line runs them with Cabal instead, and `--nix` with Cabal in the flake's development shell (`nix develop`), outside the sandbox, so the tests of pods run there too.
+**The project's own checks** run in the development shell of the flake, because `haskell-dev.toml` says `builder = "nix"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build with Cabal there, run the tests on real containers and check the comments. Between releases that is the one pass of the tests to run. Stack, plain Cabal and `nix build` run the suite only before a release: `--stack` and `--cabal` on the command line select them.
 
 ## Development
 
-```sh
-stack build
-stack test                 # runs real containers and processes
-```
-
-For the time between two commits there is a faster loop, `haskell-dev`, from
-[jprupp/tools](https://github.com/jprupp/tools), on your `PATH`:
+The loop between two commits is `haskell-dev`, from
+[jprupp/tools](https://github.com/jprupp/tools), on your `PATH`. It runs in
+the Nix development shell of the flake:
 
 ```sh
 haskell-dev build          # build without optimisation
-haskell-dev test           # the tests in several processes at once: 5 s
+haskell-dev test           # the tests in several processes at once
 haskell-dev docs           # build the documentation and check its comments
 ```
 
+Before a release, build and test with Stack as well (`stack build`,
+`stack test`: the tests run real containers and processes).
+
 Do not mix the two kinds of build in one folder: the flags differ, so each
 switch compiles everything again. CI builds and tests every change with Stack,
-against the libraries of Ubuntu and with Nix, through the workflow that the
-Haskell packages of jprupp share. Format the code with `haskell-format`
+against the libraries of Ubuntu, through the workflow that the Haskell packages
+of jprupp share. Format the code with `haskell-format`
 (ormolu). Changes are described in [CHANGELOG.md](CHANGELOG.md), and
 contributions are welcome as pull requests on GitHub.
 

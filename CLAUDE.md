@@ -14,9 +14,10 @@
 - `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
   shared with the other packages, and not a file of this repository. It must
   be on the `PATH`. Its settings for this package are in `haskell-dev.toml`.
-- `stack build`, `stack test` and `stack haddock` are the release build. Do
-  not mix them with `haskell-dev` in one session: each switch compiles
-  everything again.
+- `haskell-dev` builds with Cabal in the Nix development shell (`builder =
+  "nix"`): one pass of `haskell-dev test` between releases. `stack build`,
+  `stack test` and `stack haddock` are the release build. Do not mix them
+  with `haskell-dev` in one session: each switch compiles everything again.
 - Each group at the top of `Test.PodmanSpec` is one thing with pods of its
   own, so that `haskell-dev` runs the groups in parallel processes: keep a
   new test in a group of that kind. The tests take about 5 seconds.
@@ -104,7 +105,7 @@ obvious, and no long chains of commands joined with `&&` or `;` on one line.
 Build the documentation with `haskell-dev docs` and make sure it has no
 warnings about broken markup. The command ends with a check of the comments,
 which reports nothing: keep it so. CI builds the documentation too, with
-`stack haddock`, both with the OS libraries and with `stack --nix`. Format the
+`stack haddock` with the OS libraries. Format the
 code with `haskell-format` (ormolu, from jprupp/tools).
 
 List the lines of 120 columns or more with

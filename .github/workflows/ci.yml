@@ -1,13 +1,12 @@
 name: CI
 
-# Built and tested twice with Stack, against the C libraries of Ubuntu and
-# with Nix, with the Haddock documentation, by the shared workflow of
-# jprupp/tools: .github/workflows/haskell-stack.yml there says more.
+# Built and tested with Stack, against the C libraries of Ubuntu, with the
+# Haddock documentation, by the shared workflow of jprupp/tools:
+# .github/workflows/haskell-stack.yml there says more.
 #
 # The runners of GitHub have Podman, so the tests run their containers there
-# too, also in the pure shell of Nix, where the library finds the Podman of
-# the machine in /usr/bin. Where Podman cannot run, the tests that need it
-# are pending, and say why.
+# too. Where Podman cannot run, the tests that need it are pending, and say
+# why.
 
 on:
   push:
