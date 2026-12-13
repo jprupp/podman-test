@@ -21,3 +21,4 @@ cabal.project.local~
 
 # The link of nix build
 result
+.haskell-dev/
