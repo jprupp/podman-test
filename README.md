@@ -169,8 +169,8 @@ pair =
 
 `exec p "client" [...]` runs a command in a container of the pod and returns
 what it printed; `logs p "server"` returns the log of one. Unless you set
-`outgoing = True`, a pod with sockets only has no network beyond itself, so a
-test cannot reach the Internet by mistake.
+`outgoing = True`, a pod whose endpoints are all sockets has no network beyond
+itself, so a test cannot reach the Internet by mistake.
 
 ## Readiness
 
@@ -329,7 +329,7 @@ main = withProgram (echo "/nix/store/...-python3/bin/python3") $ \r -> do
 
 - **Absolute path, version checked.** The program is named by its absolute
   path, never looked up on the `PATH`: under Nix, a path of the store, which
-  names one build exactly. It is asked its version first, and another version
+  names one build exactly. It is asked its version first, and a version other
   than the one you expect is an error (`WrongVersion`). `NoVersionCheck` says
   explicitly that a program cannot be asked.
 - **A private folder.** Each program runs in a folder of its own, open to you
@@ -407,7 +407,7 @@ import Test.Tool
 validator :: Tool
 validator =
   tool "MYAPP_TEST_VALIDATOR" $
-    pure (flakeProgram "nix" "packages.x86_64-linux.validator" "bin/validate")
+    pure (flakeProgram "./nix" "packages.x86_64-linux.validator" "bin/validate")
 
 spec :: Spec
 spec = do
