@@ -540,7 +540,9 @@ In the sandbox of a Nix build, the flake sets `PODMAN_TEST_SKIP`, so the tests o
 ```sh
 nix build             # podman-test: builds the library and runs its tests
 nix flake check       # the same, as the flake's check
-nix build .#docs      # the Haddock pages
+nix develop           # a shell: GHC with every dependency, cabal-install, hpack
+nix develop -c cabal test      # build and test with Cabal in it, offline
+nix develop -c cabal haddock   # the Haddock pages
 ```
 
 `nix build` builds the library and runs its test suite in Nix's sandbox (nixpkgs' default `doCheck`). There, the tests of plain processes run, and those of pods are pending: see above. To use the package from another flake, add `inputs.podman-test.url = "github:jprupp/podman-test";` and take `podman-test.packages.${system}.default`. `flake.nix` names the project's binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user it trusts, or with `--accept-flake-config`. Nix sees only the files that git knows: `git add -N` a new file before a build.
@@ -549,7 +551,7 @@ nix build .#docs      # the Haddock pages
 
 **With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the repository (generated from `package.yaml` by hpack).
 
-**The project's own checks** run on Stack, because `haskell-dev.toml` says `builder = "stack"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build, run the tests on real containers and check the comments. `--cabal` on the command line runs them with Cabal instead.
+**The project's own checks** run on Stack, because `haskell-dev.toml` says `builder = "stack"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build, run the tests on real containers and check the comments. `--cabal` on the command line runs them with Cabal instead, and `--nix` with Cabal in the flake's development shell (`nix develop`), outside the sandbox, so the tests of pods run there too.
 
 ## Development
 
