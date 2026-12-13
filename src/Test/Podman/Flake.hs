@@ -22,7 +22,7 @@
 --
 -- = Fetch once, start many
 --
--- Nix is slow to start and its image is large (626 MB), so it runs once:
+-- Nix is slow to start and its image is large, so it runs once:
 --
 -- 1. __Fetch.__ A container of 'nixImage' mounts the named volume
 --    'nixVolume' on @\/nix@, and a folder of the machine that holds the
@@ -36,9 +36,8 @@
 --    a start costs what any container start costs.
 --
 -- The volume stays between runs, so the network is needed on the first run
--- only: later fetches find everything there and take about a second. Its
--- size is what the programs need: around 1.3 GB for two Bitcoin nodes and
--- Valkey. Remove it with @podman volume rm@ to take the space back; the next
+-- only: later fetches find everything there. Its size is what the programs
+-- need. Remove it with @podman volume rm@ to take the space back; the next
 -- run fills it again.
 --
 -- = Several processes at once
@@ -51,8 +50,8 @@
 -- and each process remembers what it has fetched: the first fetch of a
 -- program in a process runs Nix, and later ones in the same process run
 -- nothing. A fetch in a second process, after the lock, finds the program in
--- the volume and costs about a second. A fetch is harmless to repeat, so
--- that is all the coordination it needs.
+-- the volume. A fetch is harmless to repeat, so that is all the coordination
+-- it needs.
 --
 -- = Caches and building
 --

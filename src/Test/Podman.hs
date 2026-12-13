@@ -341,9 +341,9 @@ instance Exception PodError
 --
 -- The images are pulled or built if they are not there, which only the
 -- first test of the machine waits for. Then the pod is made, its containers
--- started, and every 'Readiness' of its spec checked. If the pod is not ready in time, or the
--- action throws, the last lines of the log of each container go to the
--- standard error before the pod is removed.
+-- started, and every 'Readiness' of its spec checked. If the pod is not ready
+-- in time, or the action throws, the last lines of the log of each container
+-- go to the standard error before the pod is removed.
 withPod :: PodSpec -> (Pod -> IO a) -> IO a
 withPod spec act = do
   either (throwIO . BadSpec) return (check spec)

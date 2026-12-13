@@ -267,11 +267,11 @@ your own. Set `builds = BuildsRefused` for programs that a cache must hold:
 then a missing cache entry fails at once, with `FetchFailed` and Nix's "local
 builds are disabled", and never turns a test run into an hour of compiling.
 
-**The costs.** The Nix image is 626 MB, pulled once. The volume holds a copy of
-the image's own `/nix`, the flake's inputs and the programs: around 1.3 GB
-with two Bitcoin nodes and Valkey. The network is needed on the first run
-only: later fetches take about a second. `podman volume rm` gives the space
-back, and the next run fills the volume again.
+**The costs.** The Nix image is pulled once. The volume holds a copy of the
+image's own `/nix`, the flake's inputs and the programs. The network is needed
+on the first run only: later fetches find everything in the volume.
+`podman volume rm` gives the space back, and the next run fills the volume
+again.
 
 **Limits.** A folder is fetched as a `path:` flake, with all its files, so
 keep it small: it is labelled for SELinux as shared (`:z`), which visits every
@@ -551,9 +551,8 @@ So the library looks for `podman` on the `PATH`, then in `/usr/bin`,
 machine at the end of its `PATH`, NixOS's setuid wrappers in
 `/run/wrappers/bin` first, so that Podman finds its helpers, and without
 `LD_LIBRARY_PATH` and `LD_PRELOAD`, so that a program of the machine does not
-load the libraries of the shell. Nothing has to change in `stack.yaml`:
-the tests run in the Nix job of CI as in the other. `podmanPath` says which
-Podman a run uses.
+load the libraries of the shell. Nothing has to change in `stack.yaml`.
+`podmanPath` says which Podman a run uses.
 
 ## Module overview
 
@@ -572,9 +571,16 @@ Podman a run uses.
 
 ## Building and testing
 
-The package builds with Nix, Stack and Cabal. Its tests of pods start containers, so they run for real only where Podman is: in the development shell, with Stack or with Cabal on your machine. Its tests of plain processes and of the choice of a back end need no Podman, and run everywhere.
+The package builds with Nix, Stack and Cabal. Its tests of pods start
+containers, so they run for real only where Podman is: in the development
+shell, with Stack or with Cabal on your machine. Its tests of plain processes
+and of the choice of a back end need no Podman, and run everywhere.
 
-In the sandbox of a Nix build, the flake sets `PODMAN_TEST_SKIP`, so the tests of pods are pending there without asking Podman, and `TEST_PROCESS_PYTHON`, the Python of nixpkgs that the tests of plain processes run, which makes it an input of the build. Elsewhere those tests take the first `python3` on the `PATH`, and are pending where there is none.
+In the sandbox of a Nix build, the flake sets `PODMAN_TEST_SKIP`, so the tests
+of pods are pending there without asking Podman, and `TEST_PROCESS_PYTHON`,
+the Python of nixpkgs that the tests of plain processes run, which makes it an
+input of the build. Elsewhere those tests take the first `python3` on the
+`PATH`, and are pending where there is none.
 
 **With Nix.**
 
@@ -586,19 +592,27 @@ nix develop -c cabal test      # build and test with Cabal in it, offline
 nix develop -c cabal haddock   # the Haddock pages
 ```
 
-`nix build` builds the library and runs its test suite in Nix's sandbox (nixpkgs' default `doCheck`). There, the tests of plain processes run, and those of pods are pending: see above. To use the package from another flake, add `inputs.podman-test.url = "github:jprupp/podman-test";` and take `podman-test.packages.${system}.default`. `flake.nix` names the project's binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user it trusts, or with `--accept-flake-config`. Nix sees only the files that git knows: `git add -N` a new file before a build.
+`nix build` builds the library and runs its test suite in Nix's sandbox
+(nixpkgs' default `doCheck`). There, the tests of plain processes run, and
+those of pods are pending: see above. To use the package from another flake,
+add `inputs.podman-test.url = "github:jprupp/podman-test";` and take
+`podman-test.packages.${system}.default`. `flake.nix` names the project's
+binary cache, `https://packages.haskoin.com/nix`; Nix uses it only for a user
+it trusts, or with `--accept-flake-config`. Nix sees only the files that git
+knows: `git add -N` a new file before a build.
 
-**With Stack.** `stack build` and `stack test`, on the snapshot of `stack.yaml`.
+**With Stack.** `stack build` and `stack test`, on the snapshot of
+`stack.yaml`.
 
-**With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the repository (generated from `package.yaml` by hpack).
-
-**The project's own checks** run in the development shell of the flake, because `haskell-dev.toml` says `builder = "nix"`: `haskell-dev test` and `haskell-dev docs` of [haskell-dev](https://github.com/jprupp/tools) build with Cabal there, run the tests on real containers and check the comments. Between releases that is the one pass of the tests to run. Stack, plain Cabal and `nix build` run the suite only before a release: `--stack` and `--cabal` on the command line select them.
+**With Cabal.** `cabal build` and `cabal test`: the `.cabal` file is in the
+repository (generated from `package.yaml` by hpack).
 
 ## Development
 
 The loop between two commits is `haskell-dev`, from
-[jprupp/tools](https://github.com/jprupp/tools), on your `PATH`. It runs in
-the Nix development shell of the flake:
+[jprupp/tools](https://github.com/jprupp/tools), on your `PATH`. Its settings
+for this package are in `haskell-dev.toml`: `builder = "nix"`, so it builds
+with Cabal in the Nix development shell of the flake.
 
 ```sh
 haskell-dev build          # build without optimisation
@@ -606,15 +620,16 @@ haskell-dev test           # the tests in several processes at once
 haskell-dev docs           # build the documentation and check its comments
 ```
 
-Before a release, build and test with Stack as well (`stack build`,
-`stack test`: the tests run real containers and processes).
+Between releases that is the one pass of the tests to run. Stack, plain Cabal
+and `nix build` run the suite only before a release: `--stack` and `--cabal`
+on the command line select the first two. Do not mix the kinds of build in one
+folder: the flags differ, so each switch compiles everything again.
 
-Do not mix the two kinds of build in one folder: the flags differ, so each
-switch compiles everything again. CI builds and tests every change with Stack,
-against the libraries of Ubuntu, through the workflow that the Haskell packages
-of jprupp share. Format the code with `haskell-format`
-(ormolu). Changes are described in [CHANGELOG.md](CHANGELOG.md), and
-contributions are welcome as pull requests on GitHub.
+CI builds and tests every change with Stack, against the libraries of Ubuntu,
+through the workflow that the Haskell packages of jprupp share. Format the code
+with `haskell-format` (ormolu). Changes are described in
+[CHANGELOG.md](CHANGELOG.md), and contributions are welcome as pull requests on
+GitHub.
 
 ## License
 

@@ -12,15 +12,11 @@
 --
 -- = A run
 --
--- A run is one process: a test binary, or one of the processes that a tool
--- such as haskell-dev starts to run the tests in parallel. Its name is its
--- process ID and the time at which the process started, as the kernel keeps
--- it in @\/proc@. The process ID alone is not enough: the kernel gives the
--- numbers out again, and a new process with the number of a dead run would
--- keep that run's containers alive for ever.
---
--- Every pod and container of a run carries the label @podman-test.run@ with
--- its name, and every pod has a folder under the folder of the run.
+-- A run is one process, named by its process ID and the start time of the
+-- process: see "Test.Process.Run", which holds the name, the test of whether
+-- a run is going and 'privateFolder', for both back ends. Every pod and
+-- container of a run carries the label @podman-test.run@ with its name, and
+-- every pod has a folder under the folder of the run.
 --
 -- = Clean-up without a reaper
 --
@@ -38,22 +34,15 @@
 -- which is in memory and private to the user, or @\/tmp\/podman-test-UID@
 -- where there is no runtime folder. @PODMAN_TEST_DIR@ chooses another.
 --
--- The name of a run, the test of whether a run is going and 'privateFolder'
--- are shared with the plain-process back end, in "Test.Process.Run".
---
 -- = Private to the user
 --
 -- The folder of each pod is open to everyone, so that a service that runs
 -- as another user in its container can make its socket there, and such a
 -- socket is open to everyone, so that the tests can connect to it. What
 -- keeps other users of the machine out is the folder above them all, which
--- must be the user's alone ('privateFolder'): made with no access for
--- anyone else, and refused if it is not a folder of the user, as when
--- another user made @\/tmp\/podman-test-UID@ first, or put a link to a
--- folder of theirs there. A folder of the user that others may read is
--- closed to them. Without that, another user could reach the services of
--- the tests, which have no password, or put files in the folders of their
--- sockets.
+-- must be the user's alone ('privateFolder'). Without that, another user
+-- could reach the services of the tests, which have no password, or put
+-- files in the folders of their sockets.
 module Test.Podman.Run
   ( -- * The run
     runName,

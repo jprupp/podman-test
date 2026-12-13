@@ -192,9 +192,9 @@ podmanEnvironment environment =
 --
 -- It cannot when @PODMAN_TEST_SKIP@ is set, to any value, when there is no
 -- podman to run ('findPodman'), or when @podman info@ fails, as it does
--- when the user has no subordinate IDs for rootless containers. A test framework can
--- mark the tests as pending with the reason, so that a machine without
--- Podman runs the rest of the tests and says what it left out.
+-- when the user has no subordinate IDs for rootless containers. A test
+-- framework can mark the tests as pending with the reason, so that a machine
+-- without Podman runs the rest of the tests and says what it left out.
 podmanUsable :: IO (Either String ())
 podmanUsable =
   lookupEnv "PODMAN_TEST_SKIP" >>= \case

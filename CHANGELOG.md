@@ -19,9 +19,10 @@ and this project adheres to the
   network, and the folder read-only on the same path inside, which is also
   its working folder. The program of the flake is an `IO` action, run only
   for `Containers`, so a plain-process test in a sandbox that lacks the
-  files of the flake never runs it. Nothing in it is specific to a language or a program.
-  A test that needs a validator or a converter written in another language
-  runs it either way, and fails when it is not there, instead of skipping.
+  files of the flake never runs it. Nothing in it is specific to a language
+  or a program. A test that needs a validator or a converter written in
+  another language runs it either way, and fails when it is not there,
+  instead of skipping.
 - Tests of `runTool` with `cat` and `touch` of coreutils, in both back ends;
   `test/flake` has coreutils for them.
 
@@ -83,7 +84,7 @@ and this project adheres to the
 - `withPod` refuses, with `BadSpec`, a container of a flake program that sets
   `entrypoint`: the program is the entry point, and `command` its arguments.
 
-## [0.2.0] - 2026-12-12
+## [0.2.0] - Unreleased
 
 ### Removed
 - Breaking: the `Bridged` endpoint, `bridgeImage` and the container of socat.
