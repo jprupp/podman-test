@@ -28,7 +28,7 @@ runs either way: see [Plain processes](#plain-processes) and
 - [Endpoints](#endpoints)
 - [Pods of several containers](#pods-of-several-containers)
 - [Readiness](#readiness)
-- [Images](#images)
+- [What to run: a flake or an image](#what-to-run-a-flake-or-an-image)
 - [Parallel runs and clean-up](#parallel-runs-and-clean-up)
 - [Plain processes](#plain-processes)
 - [Choosing the back end](#choosing-the-back-end)
@@ -79,6 +79,11 @@ place of ports, and with no helper container left running to clean up.
   connections, or once whatever else you name holds. A published port cannot
   be tested by connecting to it from the host, so it needs a readiness that
   you name.
+- **Programs of Nix flakes.** A test can name a program as an attribute of a
+  Nix flake, pinned by its lock file, instead of an image. Nix runs once, in a
+  container, and fetches the program into a volume; every container of the
+  program then starts from that volume on a small base image. Only Podman is
+  needed, and the binary is the one that a `nix build` of the flake gives.
 - **Pinned images.** An image of a registry is named by its digest; one built
   from a recipe is tagged by the hash of the recipe. Eight processes that need
   the same image pull or build it once.
@@ -131,7 +136,8 @@ main = withContainer redis $ \p ->
 It prints `+PONG`. `withContainer` pulls the image if Podman does not have it,
 starts the container, waits until the socket accepts connections, runs the
 action, and removes the container, whatever the action does. In a real test,
-pin the image by its digest: see [Images](#images).
+name the program as an attribute of a flake, or pin the image by its digest:
+see [What to run](#what-to-run-a-flake-or-an-image).
 
 ## Endpoints
 
@@ -201,7 +207,75 @@ A container that stops before its pod is ready stops the wait at once, with
 did not hold. Either way, the last lines of the log of each container go to the
 standard error.
 
-## Images
+## What to run: a flake or an image
+
+A container runs one of three things:
+
+1. **A program of a Nix flake** (`Flake`), the recommended way: the program is
+   defined once, pinned by the flake's lock file.
+2. **An image of a registry** (`Registry`), pinned by its digest.
+3. **An image built from a Containerfile** (`Built`), tagged by the hash of
+   its recipe.
+
+The two ways with images need nothing but Podman, and know nothing of Nix.
+
+### A program of a flake
+
+```haskell
+-- Valkey of the flake in test/flake, which must come from a binary cache
+valkey :: ContainerSpec
+valkey =
+  ( container
+      "valkey"
+      (Flake (flakeProgram "test/flake" "valkey" "bin/valkey-server") {builds = BuildsRefused})
+  )
+    { command = ["--port", "0", "--unixsocket", socketInside "valkey", "--unixsocketperm", "777"]
+    , endpoints = [Native "valkey"]
+    }
+```
+
+The flake is a folder of the machine (`test/flake`) or a reference that Nix
+fetches (`github:owner/repo/REV`). The attribute is what `nix build
+FLAKE#ATTRIBUTE` takes, and the program is its path in the output. The
+program is the entry point of the container, and `command` holds its
+arguments.
+
+How it runs, without Nix on the machine:
+
+- **Fetch once.** The first pod of a run that needs the program starts a
+  container of the official Nix image, pinned by its digest, with the flake's
+  folder mounted read-only and a named volume, `podman-test-nix-…`, on
+  `/nix`. Nix fetches the program into the volume from the binary caches. A
+  process does this once for each program; processes that start together take
+  turns, and the later ones find the program there.
+- **Start many.** Every container of the program runs a small BusyBox image,
+  pinned by its digest, with the volume mounted read-only, and starts the
+  program from its path in the Nix store, with no Nix step. Endpoints and
+  readiness are those of any container.
+
+The store path is the one that `nix build` of the flake gives, so the tests
+run the same binary on every machine.
+
+**The binary caches** are the flake's own: Nix accepts the `substituters`,
+`extra-substituters` and trusted public keys of its `nixConfig`, and the cache
+of nixpkgs is there by default. The library names no cache.
+
+**Building.** By default Nix may compile what no cache has, for derivations of
+your own. Set `builds = BuildsRefused` for programs that a cache must hold:
+then a missing cache entry fails at once, with `FetchFailed` and Nix's "local
+builds are disabled", and never turns a test run into an hour of compiling.
+
+**The costs.** The Nix image is 626 MB, pulled once. The volume holds a copy of
+the image's own `/nix`, the flake's inputs and the programs: around 1.3 GB
+with two Bitcoin nodes and Valkey. The network is needed on the first run
+only: later fetches take about a second. `podman volume rm` gives the space
+back, and the next run fills the volume again.
+
+**Limits.** A folder is fetched as a `path:` flake, with all its files, so
+keep it small: it is labelled for SELinux as shared (`:z`), which visits every
+file. Its lock file must be up to date, as the folder is read-only to Nix.
+
+### Images
 
 ```haskell
 -- an image of a registry, pinned by its digest: the same image for ever
@@ -372,6 +446,9 @@ aroundAll (withContainer redis) $
   (`/etc/subuid` and `/etc/subgid`), as every rootless Podman does.
 - **SELinux** is fine: the folder of sockets is mounted with the shared label.
 - **Nix builds** work: see [Nix](#nix).
+- **Programs of flakes** need the network on their first run, to fetch the
+  Nix image and the programs, and room for the volume of Nix: see
+  [A program of a flake](#a-program-of-a-flake).
 - **macOS**: Podman runs its containers in a virtual machine, whose shared
   folders do not carry sockets. Use `Published` endpoints there.
 - **Permissions.** Rootless Podman maps root of a container to you, and its
@@ -408,6 +485,10 @@ aroundAll (withContainer redis) $
 - **`UnsafeFolder`**: the base folder is not yours alone, as when another
   user made `/tmp/podman-test-UID` before you. Remove it, or choose another
   with `PODMAN_TEST_DIR`.
+- **`FetchFailed`**: Nix could not fetch a program of a flake; the last lines
+  it printed follow. "local builds are disabled" means that no cache has the
+  program and `builds` is `BuildsRefused`: add the cache to the flake's
+  `nixConfig`, or allow building.
 - **What a run left**: `podman pod ps --filter label=podman-test.run`.
 - **`WrongVersion`**: the program is not the build your tests expect. Under
   Nix, the flake's input changed; elsewhere, the variable names another file.
@@ -439,7 +520,8 @@ Podman a run uses.
 | Module | What it has |
 | --- | --- |
 | `Test.Podman` | pods, containers, endpoints, readiness, addresses: all that a test needs |
-| `Test.Podman.Image` | images of a registry and built images, pulled or built once |
+| `Test.Podman.Image` | images of a registry, built images and programs of flakes, pulled or built once |
+| `Test.Podman.Flake` | programs of flakes, fetched once into the volume of Nix |
 | `Test.Podman.Run` | the name and folder of a run, the clean-up of dead runs, locks of the machine |
 | `Test.Podman.Command` | running `podman` with a deadline, and `podmanUsable` |
 | `Test.Process` | programs run as plain processes, for the sandbox of a Nix build |

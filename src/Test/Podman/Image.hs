@@ -6,8 +6,9 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The images that containers run: one of a registry, or one built from a
--- recipe that the tests carry.
+-- The images that containers run: one of a registry, one built from a
+-- recipe that the tests carry, or a small base image that runs a program of
+-- a Nix flake ("Test.Podman.Flake").
 --
 -- = Pinned, so that a test means the same thing every time
 --
@@ -32,6 +33,10 @@
 module Test.Podman.Image
   ( Image (..),
     ImageSpec (..),
+    FlakeProgram (..),
+    Builds (..),
+    flakeProgram,
+    flakeBase,
     imageReference,
     ensureImage,
   )
@@ -61,6 +66,10 @@ data Image
     Registry !String
   | -- | an image built from a recipe
     Built !ImageSpec
+  | -- | a program of a Nix flake, run on 'flakeBase' from a volume of Nix
+    -- that "Test.Podman.Flake" fills: the way to name a program that the
+    -- tests also run without Podman, under Nix
+    Flake !FlakeProgram
   deriving (Eq, Show)
 
 -- | The recipe of an image to build: what @podman build@ is given.
@@ -76,11 +85,70 @@ data ImageSpec = ImageSpec
   }
   deriving (Eq, Show)
 
+-- | A program of a Nix flake: which flake, which of its attributes, and
+-- where the program is in the output of the attribute.
+--
+-- A flake is pinned by its lock file, so the program is the same binary,
+-- with the same path in the Nix store, on every machine and under every
+-- way of running the tests: in a container here, and as a plain process
+-- when the tests run under Nix. Nobody has to build or publish an image of
+-- their own for it.
+data FlakeProgram = FlakeProgram
+  { -- | the flake: a folder of the machine, as a path such as
+    -- @test\/flake@, or a reference that Nix fetches, such as
+    -- @github:owner\/repo\/REV@. A reference has a scheme, a name and a
+    -- colon before its first slash; anything else is a folder.
+    flake :: !String,
+    -- | the attribute of the flake, such as @valkey@ or
+    -- @packages.x86_64-linux.valkey@, as @nix build FLAKE#ATTRIBUTE@ takes
+    -- it
+    attribute :: !String,
+    -- | the program, by its path in the output of the attribute, such as
+    -- @bin\/valkey-server@
+    program :: !FilePath,
+    -- | whether Nix may compile what the binary caches lack
+    builds :: !Builds
+  }
+  deriving (Eq, Ord, Show)
+
+-- | Whether Nix may compile a program, or what it needs, that no binary
+-- cache has.
+data Builds
+  = -- | it may: the program is built, however long that takes. For
+    -- derivations of one's own that no cache holds.
+    BuildsAllowed
+  | -- | it may not: a program missing from the caches fails at once, with
+    -- Nix's \"local builds are disabled\", instead of turning a test run
+    -- into an hour of compiling. For programs that a cache is expected to
+    -- hold.
+    BuildsRefused
+  deriving (Eq, Ord, Show)
+
+-- | A program of a flake, from the flake, its attribute and the path of the
+-- program in the output, which Nix may build if no cache has it. Set
+-- 'builds' to 'BuildsRefused' for a program that must come from a cache.
+flakeProgram :: String -> String -> FilePath -> FlakeProgram
+flakeProgram flake attribute program =
+  FlakeProgram {flake, attribute, program, builds = BuildsAllowed}
+
+-- | The image that runs every 'Flake' program: BusyBox, pinned by its
+-- digest. The program and every library it uses come from the volume of
+-- Nix, so the base needs nothing but a shell for 'Test.Podman.exec'. A small
+-- base starts faster than the image of Nix, 0.12 s against 0.18 s on the
+-- machine of the author, and is a few MB against 626 MB on a machine that only
+-- runs programs.
+flakeBase :: String
+flakeBase =
+  "docker.io/library/busybox:1.37.0\
+  \@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+
 -- | The reference by which Podman knows an image: the one given for an image
 -- of a registry, and @localhost\/NAME:HASH@ for one to build, where the hash
--- is that of the Containerfile and every file of the context.
+-- is that of the Containerfile and every file of the context. The image of
+-- a 'Flake' program is 'flakeBase'.
 imageReference :: Image -> String
 imageReference (Registry ref) = ref
+imageReference (Flake _) = flakeBase
 imageReference (Built spec) = "localhost/" <> map clean spec.name <> ":" <> take 16 (hex digest)
   where
     clean c = if isAlphaNum c || c `elem` ("-_." :: String) then toLower c else '-'
@@ -94,7 +162,8 @@ imageReference (Built spec) = "localhost/" <> map clean spec.name <> ":" <> take
 
 -- | Make sure that Podman has the image, pulling or building it if it does
 -- not, and give its reference. One process of the machine does the work
--- while the others wait for it.
+-- while the others wait for it. For a 'Flake' program this is 'flakeBase'
+-- alone: the program is fetched by "Test.Podman.Flake".
 ensureImage :: Image -> IO String
 ensureImage image = do
   let ref = imageReference image
@@ -103,8 +172,8 @@ ensureImage image = do
     -- another process may have made it while this one waited
     again <- exists ref
     unless again $ case image of
-      Registry _ -> () <$ podmanWithin 1800 ["pull", "--quiet", ref]
       Built spec -> build ref spec
+      _ -> () <$ podmanWithin 1800 ["pull", "--quiet", ref]
   return ref
   where
     exists ref = (\(code, _, _) -> code == ExitSuccess) <$> podmanStatus 60 ["image", "exists", ref]

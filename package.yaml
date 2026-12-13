@@ -20,6 +20,12 @@ stability: experimental
 extra-source-files:
   - README.md
   - CHANGELOG.md
+  # the flake of the tests of flake programs, which they read
+  - test/flake/flake.nix
+  - test/flake/flake.lock
+  # the flake of the tests of flake programs
+  - test/flake/flake.nix
+  - test/flake/flake.lock
 
 language: GHC2021
 default-extensions:
@@ -48,6 +54,7 @@ library:
     - Test.Backend
     - Test.Podman
     - Test.Podman.Command
+    - Test.Podman.Flake
     - Test.Podman.Image
     - Test.Podman.Run
     - Test.Process
