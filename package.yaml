@@ -1,5 +1,5 @@
 name: podman-test
-version: 0.2.0
+version: 0.3.0
 synopsis: Podman containers for tests, in parallel, reached through Unix sockets
 description: |
   Run the services that a test needs, such as a database or a node, in

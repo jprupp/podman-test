@@ -32,3 +32,4 @@ cabal.config
 
 # Links to the builds of haskell-dev (Nix, the default)
 .haskell-dev/
+result

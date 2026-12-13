@@ -133,5 +133,6 @@ and this project adheres to the
 - The last lines of the log of every container on the standard error when a
   pod is not ready or the action fails.
 
-[Unreleased]: https://github.com/jprupp/podman-test/compare/v0.1.0...HEAD
+[0.3.0]: https://github.com/jprupp/podman-test/compare/0096509...HEAD
+[0.2.0]: https://github.com/jprupp/podman-test/compare/v0.1.0...0096509
 [0.1.0]: https://github.com/jprupp/podman-test/releases/tag/v0.1.0
