@@ -54,15 +54,6 @@ and this project adheres to the
 - The README says that a port of the loopback interface is open to every user
   of the machine, so a service without authentication of its own has no
   protection there.
-
-### Changed
-- The message of `UnsafeFolder` names both variables that choose another
-  folder, `PODMAN_TEST_DIR` and `TEST_PROCESS_DIR`.
-- The Nix build runs the tests of plain processes and of the choice of a back
-  end, with the Python of nixpkgs (`TEST_PROCESS_PYTHON`), and leaves the
-  tests of pods pending (`PODMAN_TEST_SKIP`).
-
-### Added
 - A third way to say what a container runs, and the recommended one: a
   program of a Nix flake, `Flake (flakeProgram FLAKE ATTRIBUTE PROGRAM)`, with
   `FlakeProgram`, `Builds` and `FlakeError`, and the module
@@ -82,6 +73,11 @@ and this project adheres to the
   entry point refused. They need the network on their first run.
 
 ### Changed
+- The message of `UnsafeFolder` names both variables that choose another
+  folder, `PODMAN_TEST_DIR` and `TEST_PROCESS_DIR`.
+- The Nix build runs the tests of plain processes and of the choice of a back
+  end, with the Python of nixpkgs (`TEST_PROCESS_PYTHON`), and leaves the
+  tests of pods pending (`PODMAN_TEST_SKIP`).
 - `Image` has a third constructor, `Flake`. A `case` on an `Image` that names
   only `Registry` and `Built` needs a third branch.
 - `withPod` refuses, with `BadSpec`, a container of a flake program that sets

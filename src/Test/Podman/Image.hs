@@ -134,9 +134,8 @@ flakeProgram flake attribute program =
 -- | The image that runs every 'Flake' program: BusyBox, pinned by its
 -- digest. The program and every library it uses come from the volume of
 -- Nix, so the base needs nothing but a shell for 'Test.Podman.exec'. A small
--- base starts faster than the image of Nix, 0.12 s against 0.18 s on the
--- machine of the author, and is a few MB against 626 MB on a machine that only
--- runs programs.
+-- base starts faster than the image of Nix, and is a few MB, not hundreds, on
+-- a machine that only runs programs.
 flakeBase :: String
 flakeBase =
   "docker.io/library/busybox:1.37.0\
