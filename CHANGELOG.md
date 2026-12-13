@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
-## [0.1.0] - Unreleased
+## [0.2.0] - Unreleased
+
+The first release of testbed. It starts at 0.2.0 because version 0.1.0 and the tag v0.1.0 belong to podman-test, which testbed replaces.
 
 Replaces podman-test 0.3.1 (unreleased) / 0.1.0 (Hackage). The package runs
 external programs for tests, as plain processes or in containers; Podman is
