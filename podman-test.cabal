@@ -27,6 +27,8 @@ build-type:     Simple
 extra-source-files:
     README.md
     CHANGELOG.md
+    test/flake/flake.nix
+    test/flake/flake.lock
 
 source-repository head
   type: git
@@ -36,6 +38,7 @@ library
   exposed-modules:
       Test.Podman
       Test.Podman.Command
+      Test.Podman.Flake
       Test.Podman.Image
       Test.Podman.Run
   other-modules:

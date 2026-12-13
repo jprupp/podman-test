@@ -8,6 +8,31 @@ and this project adheres to the
 
 ## [Unreleased]
 
+### Added
+- A third way to say what a container runs, and the recommended one: a
+  program of a Nix flake, `Flake (flakeProgram FLAKE ATTRIBUTE PROGRAM)`, with
+  `FlakeProgram`, `Builds` and `FlakeError`, and the module
+  `Test.Podman.Flake`. A container of the official Nix image, pinned by its
+  digest, fetches the program once per process into the named volume
+  `podman-test-nix-…`, under a lock of the machine; every container of the
+  program then runs it from the volume, mounted read-only, on BusyBox, pinned
+  by its digest, with no Nix step. The machine needs Podman and no Nix, and
+  runs the binary that `nix build` of the flake gives.
+- The build switch of a flake program: `BuildsAllowed`, the default, lets Nix
+  compile what no cache has; `BuildsRefused` makes a missing cache entry fail
+  at once with `FetchFailed` and Nix's "local builds are disabled".
+- The binary caches of a flake program are those of the flake's own
+  `nixConfig`, with the cache of nixpkgs by default.
+- Tests of flake programs against the flake in `test/flake`: fetch and start,
+  two pods at once on one fetch, a build allowed, a build refused, and an
+  entry point refused. They need the network on their first run.
+
+### Changed
+- `Image` has a third constructor, `Flake`. A `case` on an `Image` that names
+  only `Registry` and `Built` needs a third branch.
+- `withPod` refuses, with `BadSpec`, a container of a flake program that sets
+  `entrypoint`: the program is the entry point, and `command` its arguments.
+
 ## [0.2.0] - 2026-12-12
 
 ### Removed

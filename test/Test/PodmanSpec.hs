@@ -11,7 +11,9 @@
 -- a pod that runs only the containers of its spec;
 -- two containers of a pod that talk on @localhost@; three pods at once;
 -- containers that stop, pods that are never ready, stale runs, specs that
--- cannot run, and images built by several processes at once.
+-- cannot run, images built by several processes at once, and programs of
+-- the Nix flake in @test\/flake@, fetched into a volume and run on a small
+-- base image.
 --
 -- The tests that need Podman are pending where 'podmanUsable' says that it
 -- cannot run. Each group at the top is one thing, so that a tool that runs
@@ -41,6 +43,7 @@ import System.Posix.Types (FileMode)
 import Test.Hspec
 import Test.Podman
 import Test.Podman.Command (findPodman, machineFolders, podmanEnvironment, podmanStatus)
+import Test.Podman.Flake (fetches, realise)
 import Test.Podman.Image (ensureImage, imageReference)
 import Test.Podman.Run (baseFolder, privateFolder, removeStaleRuns, runFolder, runLabel)
 
@@ -81,6 +84,29 @@ redisNative =
 -- which a published port refuses.
 published :: PodSpec
 published = pod "published" [redisTcp {endpoints = [Published "redis" 6379]}]
+
+-- | A program of the flake of the tests, in @test\/flake@, as the tests run
+-- from the root of the package.
+testFlake :: String -> FilePath -> FlakeProgram
+testFlake = flakeProgram "test/flake"
+
+-- | socat, from the cache of nixpkgs, which must not be built here: a pod
+-- of a name with socat on its socket @echo@, sending back what it is sent.
+echoPod :: String -> PodSpec
+echoPod n =
+  pod
+    n
+    [ (container "socat" (Flake ((testFlake "socat" "bin/socat") {builds = BuildsRefused})))
+        { command = ["UNIX-LISTEN:" <> socketInside "echo" <> ",fork,mode=777", "PIPE"],
+          endpoints = [Native "echo"]
+        }
+    ]
+
+-- | What a socket that sends back what it gets sends back.
+echo :: Address -> String -> IO String
+echo a text = bracket (connectTo a) close $ \s -> do
+  sendAll s (C.pack text)
+  C.unpack <$> recv s 64
 
 -- | What Redis answers to PING at an address.
 ping :: Address -> IO String
@@ -194,6 +220,45 @@ spec = do
         BadSpec _ -> True
         _ -> False
 
+  describe "flakes" $ do
+    podmanIt "fetches a program of a flake from the cache of nixpkgs, and runs it from its socket" $
+      withPod (echoPod "flake") $ \p -> do
+        echo (address p "echo") "ping" `shouldReturn` "ping"
+        path <- realise ((testFlake "socat" "bin/socat") {builds = BuildsRefused})
+        path `shouldSatisfy` isPrefixOf "/nix/store/"
+        path `shouldSatisfy` isSuffixOf' "/bin/socat"
+
+    podmanIt "starts two pods at once from one fetch" $ do
+      fetchedBefore <- fetches
+      answers <-
+        mapConcurrently
+          (\n -> withPod (echoPod n) $ \p -> echo (address p "echo") n)
+          ["flake-a", "flake-b"]
+      answers `shouldBe` ["flake-a", "flake-b"]
+      fetchedAfter <- fetches
+      -- none if an earlier test of this process fetched socat already
+      (fetchedAfter - fetchedBefore) `shouldSatisfy` (<= 1)
+
+    podmanIt "builds a program that no cache has when building is allowed" $ do
+      let built =
+            (pod "built" [container "script" (Flake (testFlake "uncached" "bin/podman-test-uncached"))])
+              { ready = [LogLine "script" "built here"]
+              }
+      withPod built $ \p -> logs p "script" >>= (`shouldContain` "built here")
+
+    it "refuses an entry point for a program of a flake" $ do
+      let bad = (container "socat" (Flake (testFlake "socat" "bin/socat"))) {entrypoint = Just "/bin/sh"}
+      withContainer bad (const (return ())) `shouldThrow` \case
+        BadSpec why -> "entrypoint" `isInfixOf` why
+        _ -> False
+
+  describe "flake builds refused" $
+    podmanIt "fails at once when building is refused and no cache has the program" $ do
+      let refused = (testFlake "refused" "bin/podman-test-refused") {builds = BuildsRefused}
+      withContainer (container "refused" (Flake refused)) (const (return ())) `shouldThrow` \case
+        FetchFailed _ err -> "local builds are disabled" `isInfixOf` err
+        _ -> False
+
   describe "stale runs" $
     podmanIt "removes the pods and folders of runs that died, and nothing of one that runs" $ do
       let dead = "999999999-1"
@@ -254,7 +319,7 @@ spec = do
     podmanIt "builds an image once for several builds at once, and runs it" $ do
       let base = case redisImage of
             Registry r -> r
-            Built _ -> error "not a registry image"
+            _ -> error "not a registry image"
           recipe =
             ImageSpec
               { name = "podman-test-spec",

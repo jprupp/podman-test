@@ -37,6 +37,12 @@
 -- * __No helper containers.__ A pod runs the containers of its spec and
 --   nothing else, so its tests need no image but their own.
 --
+-- * __Programs of flakes.__ A container runs an image of a registry, an image
+--   built from a recipe, or, best, a program of a Nix flake ('Flake'): Nix
+--   fetches it once into a volume, in a container, and every container of
+--   the program starts it from there on a small base image, so the machine
+--   needs Podman and no Nix ("Test.Podman.Flake").
+--
 -- * __Pods.__ The containers of a test are one pod: they share its network,
 --   so they reach each other on @localhost@, and its folder of sockets.
 --
@@ -136,6 +142,12 @@ module Test.Podman
     Image (..),
     ImageSpec (..),
 
+    -- * Programs of Nix flakes
+    FlakeProgram (..),
+    Builds (..),
+    flakeProgram,
+    FlakeError (..),
+
     -- * Errors
     PodError (..),
     UnsafeFolder (..),
@@ -174,7 +186,8 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (setFileMode)
 import Test.Podman.Command (PodmanError (..), podman, podmanPath, podmanStatus, podmanUsable, podmanWithin)
-import Test.Podman.Image (Image (..), ImageSpec (..), ensureImage)
+import Test.Podman.Flake (FlakeError (..), nixVolume, realise)
+import Test.Podman.Image (Builds (..), FlakeProgram (..), Image (..), ImageSpec (..), ensureImage, flakeProgram)
 import Test.Podman.Run (UnsafeFolder (..), nextNumber, removeStale, runFolder, runLabel, runName)
 
 -------------------------------------------------------------------------------
@@ -353,8 +366,9 @@ withPod spec act = do
         "the socket " <> p <> " has a path longer than 107 bytes: use a shorter name, or PODMAN_TEST_DIR"
     [] -> return ()
   refs <- mapM (ensureImage . (.image)) spec.containers
+  programs <- mapM (flakeOf . (.image)) spec.containers
   bracket (create full dir eps) (const (remove full dir)) $ \_ -> do
-    forM_ (zip spec.containers refs) $ \(c, ref) -> start full dir c ref
+    forM_ (zip3 spec.containers refs programs) $ \(c, ref, prog) -> start full dir c ref prog
     addresses <- forM eps $ \e -> (,) (endpointName e) . (,) e <$> addressOf full dir e
     let p =
           Pod
@@ -379,6 +393,11 @@ check spec
   | n : _ <- filter (not . goodName) eps = badName "endpoint" n
   | n : _ <- dups eps = Left ("two endpoints are named " <> n)
   | n : _ <- [n | Accepts n <- spec.ready, n `elem` publishedNames] = Left (acceptsPort n)
+  | c : _ <- [c.name | c <- spec.containers, Flake _ <- [c.image], Just _ <- [c.entrypoint]] =
+      Left
+        ( unwords
+            ["the container", c, "runs a program of a flake, which is its entry point: leave entrypoint empty"]
+        )
   | otherwise = Right ()
   where
     names = map (.name) spec.containers
@@ -439,14 +458,24 @@ runArgs full dir n =
     dir <> ":" <> socketFolder <> ":z"
   ]
 
-start :: String -> FilePath -> ContainerSpec -> String -> IO ()
-start full dir c ref =
+-- | The full path in the store of the program of a 'Flake' image, fetched
+-- if this run has not fetched it yet ("Test.Podman.Flake").
+flakeOf :: Image -> IO (Maybe FilePath)
+flakeOf = \case
+  Flake f -> Just <$> realise f
+  _ -> return Nothing
+
+-- | Start a container of a pod from its image. A program of a flake runs
+-- from the volume of Nix, mounted read-only, as the entry point.
+start :: String -> FilePath -> ContainerSpec -> String -> Maybe FilePath -> IO ()
+start full dir c ref prog =
   void . podman $
     runArgs full dir c.name
       <> maybe [] (\m -> ["--memory", m]) c.memory
       <> concat [["--tmpfs", path <> ":rw,size=" <> size <> ",mode=1777"] | (path, size) <- c.tmpfs]
       <> concat [["--env", k <> "=" <> v] | (k, v) <- c.env]
       <> maybe [] (\e -> ["--entrypoint", e]) c.entrypoint
+      <> maybe [] (\p -> ["--volume", nixVolume <> ":/nix:ro", "--entrypoint", p]) prog
       <> c.options
       <> [ref]
       <> c.command
