@@ -105,7 +105,7 @@
 -- * On macOS, Podman runs its containers in a virtual machine, whose shared
 --   folders do not carry sockets: use 'Published' endpoints there.
 module Testbed.Container
-  ( -- * Pods
+  ( -- * Groups
     GroupSpec (..),
     containerGroup,
     withGroup,
@@ -217,7 +217,7 @@ containerGroup name cs =
 -- | A container of a group.
 data ContainerSpec = ContainerSpec
   { -- | a short name, unique in the group, of lowercase letters, digits and
-    -- dashes: the container is @POD-NAME@
+    -- dashes: the container is @GROUP-NAME@
     name :: !String,
     image :: !Image,
     -- | the entry point instead of that of the image, if any
