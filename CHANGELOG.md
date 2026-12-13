@@ -31,6 +31,10 @@ and this project adheres to the
 
 ### Fixed
 - `outgoing = True` gives a group with only sockets a network; it had none.
+- A program started while a lock of the machine is held no longer gets the file
+  of the lock. The monitor of a container that another thread started during a
+  fetch of Nix kept the lock as long as the container ran, and every later
+  fetch, in every process, waited for it.
 
 ## [0.2.0] - 2026-12-13
 
