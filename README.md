@@ -235,9 +235,15 @@ is the entry point of the container, and `command` holds its arguments.
 - **Fetch once.** The first group of a run that needs the program starts a
   container of the official Nix image, pinned by its digest, with the flake's
   folder mounted read-only and a named volume, `testbed-nix-…`, on `/nix`.
-  Nix fetches the program into the volume. Each process does this once per
-  program; processes that start together take turns, and the later ones find
-  the program there.
+  Nix fetches the program into the volume. Processes that start together
+  take turns at it.
+- **Remember it.** A flake pinned to a full commit (`github:owner/repo/REV`,
+  or a `rev=` or `narHash=` parameter) gives the same program forever, so a
+  fetch records its path in `~/.cache/testbed/flakes`. Every later process of
+  the machine, in this run or the next, checks that the program is in the
+  volume and runs no Nix: a suite of many processes no longer waits in a
+  queue of fetches. A folder of the machine, a branch or a tag can change, so
+  each process asks Nix again for those, once.
 - **Start many.** Every container of the program runs a small BusyBox image,
   pinned by its digest, with the volume mounted read-only, and starts the
   program from its path in the Nix store, with no Nix step.
@@ -252,9 +258,10 @@ fails at once with `FetchFailed` ("local builds are disabled") instead of
 compiling for an hour.
 
 **Costs.** The Nix image is pulled once. The volume holds a copy of the image's
-own `/nix`, the flake's inputs and the programs. The network is needed on the
-first run only. `podman volume rm` (or `docker volume rm`) gives the space back; the next run fills the
-volume again.
+own `/nix`, the flake's inputs and the programs. For a pinned flake, the
+network is needed on the first run only; any other flake is fetched again by
+each process. `podman volume rm` (or `docker volume rm`) gives the space back;
+the next run fills the volume again, and fetches again what the records name.
 
 **Limits.** A folder is fetched as a `path:` flake, with all its files, so keep
 it small: it is labelled for SELinux as shared (`:z`), which visits every file.
@@ -564,7 +571,7 @@ change in `stack.yaml`.
 | --- | --- |
 | `Testbed.Container` | groups, containers, endpoints, readiness, addresses: all that a test needs |
 | `Testbed.Container.Image` | images of a registry, built images and programs of flakes, pulled or built once |
-| `Testbed.Container.Flake` | programs of flakes, fetched once into the volume of Nix |
+| `Testbed.Container.Flake` | programs of flakes, fetched once into the volume of Nix, and remembered by the machine when pinned |
 | `Testbed.Container.Run` | the name and folder of a run, the clean-up of dead runs, locks of the machine |
 | `Testbed.Container.Command` | choosing Podman or Docker, running it with a deadline, and `engineUsable` |
 | `Testbed.Process` | programs run as plain processes, for the sandbox of a Nix build |

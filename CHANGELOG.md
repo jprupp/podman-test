@@ -9,6 +9,12 @@ and this project adheres to the
 ## [0.3.0] - Unreleased
 
 ### Added
+- The machine remembers a program fetched from a pinned flake (a full commit,
+  or a `narHash`): its path is recorded in `~/.cache/testbed/flakes`, and every
+  later process checks it in the volume with a listing, without Nix and
+  without the lock of the volume. A test suite of many processes no longer
+  runs Nix once per process and program, one after the other, and no longer
+  downloads the flake each time. `pinned`, `readRecord` and `writeRecord`.
 - Docker as a second container engine. `TESTBED_ENGINE=podman` or
   `TESTBED_ENGINE=docker` chooses one; without it, Podman is taken if it can
   run, and Docker otherwise, and the error says why for each when neither can.
