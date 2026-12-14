@@ -34,8 +34,9 @@
 --   the t'Tool', run as a plain process, in the input folder, with the
 --   environment of the test. The path is never looked up on the @PATH@.
 -- * __'Containers'__: the program of the flake is fetched into the volume of
---   Nix ('Testbed.Container.Flake.realise', once for each process, building
---   allowed unless the program says otherwise) and run with @podman run
+--   Nix ('Testbed.Container.Flake.realise', once for each process, or once
+--   for the machine when the flake is pinned, building allowed unless the
+--   program says otherwise) and run with @podman run
 --   --rm@ (or @docker run --rm@, as the user of the test) on
 --   'Testbed.Container.Image.flakeBase', the volume mounted read-only on
 --   @\/nix@, no network, and the input folder mounted read-only __on the

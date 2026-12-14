@@ -35,10 +35,11 @@
 --    from its path in the store as its entry point. There is no Nix step:
 --    a start costs what any container start costs.
 --
--- The volume stays between runs, so the network is needed on the first run
--- only: later fetches find everything there. Its size is what the programs
--- need. Remove it with @podman volume rm@ or @docker volume rm@ to take the space back; the next
--- run fills it again.
+-- The volume stays between runs, and so does the record of what was
+-- fetched from a pinned flake (below), so the network is needed on the
+-- first run only. Its size is what the programs need. Remove it with
+-- @podman volume rm@ or @docker volume rm@ to take the space back; the
+-- next run fills it again.
 --
 -- = Several processes at once
 --
@@ -49,9 +50,23 @@
 -- takes a lock of the machine for the volume ('Testbed.Container.Run.withLock'),
 -- and each process remembers what it has fetched: the first fetch of a
 -- program in a process runs Nix, and later ones in the same process run
--- nothing. A fetch in a second process, after the lock, finds the program in
--- the volume. A fetch is harmless to repeat, so that is all the coordination
--- it needs.
+-- nothing.
+--
+-- A program of a pinned flake ('pinned') is also remembered by the
+-- machine: a fetch writes its path in a record, a small file of the cache
+-- folder of the user (@~\/.cache\/testbed\/flakes@). A process that finds a
+-- record checks that the program is in the volume, with a container that
+-- lists it, and runs no Nix and takes no lock. Without the record, every
+-- process of a test suite ran Nix once for each of its programs, one
+-- process after the other under the lock: each fetch took a second or two,
+-- and downloaded the flake again, so that a suite of many processes spent
+-- minutes in a queue, and needed the network on every run.
+--
+-- Only a pinned flake is recorded: the program of a folder of the machine,
+-- or of a branch, can change between two runs, and Nix is asked again each
+-- time. A record that is wrong, because the volume was removed, is found
+-- out by the check, and the program is fetched again. A fetch is harmless
+-- to repeat, so that is all the coordination it needs.
 --
 -- = Caches and building
 --
@@ -80,6 +95,11 @@ module Testbed.Container.Flake
     realise,
     FlakeError (..),
     fetches,
+    pinned,
+
+    -- * Records of fetches
+    readRecord,
+    writeRecord,
 
     -- * Settings
     nixImage,
@@ -88,18 +108,26 @@ module Testbed.Container.Flake
   )
 where
 
-import Control.Exception (Exception, throwIO)
-import Data.Char (isAlphaNum)
+import Control.Exception (Exception, IOException, throwIO, try)
+import Crypto.Hash.SHA256 qualified as SHA256
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C
+import Data.Char (isAlphaNum, isHexDigit)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.List (stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import System.Directory (makeAbsolute)
+import Data.Maybe (listToMaybe)
+import System.Directory (XdgDirectory (..), createDirectoryIfMissing, getXdgDirectory, makeAbsolute, renameFile)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
+import System.IO (readFile')
 import System.IO.Unsafe (unsafePerformIO)
+import System.Posix.Process (getProcessID)
 import Testbed.Container.Command (engineStatus)
 import Testbed.Container.Image (Builds (..), FlakeProgram (..), Image (..), ensureImage, flakeBase)
 import Testbed.Container.Run (nextNumber, runLabel, runName, withLock, withNamedContainer)
+import Text.Printf (printf)
 
 -- | The image in which Nix fetches programs: the official image of Nix
 -- 2.36.0, pinned by the digest of its list of platforms.
@@ -159,26 +187,110 @@ fetches :: IO Int
 fetches = snd <$> readIORef fetched
 
 -- | The full path of a program of a flake in the store of 'nixVolume',
--- fetched into it if this process has not done so yet. Throws a
--- t'FlakeError' if Nix fails or the program is not in the output.
+-- fetched into it if this process has not done so yet, and no record of
+-- the machine says that it is there already (the head of the module).
+-- Throws a t'FlakeError' if Nix fails or the program is not in the output.
 --
 -- 'Testbed.Container.withGroup' calls this for every container whose image is a
 -- 'Flake'; call it first to pay for the fetch before the tests start.
 realise :: FlakeProgram -> IO FilePath
 realise p = do
-  known <- Map.lookup p . fst <$> readIORef fetched
-  case known of
-    Just path -> return path
-    Nothing -> withLock ("nix-" <> filter isAlphaNum nixVolume) $ do
-      -- another thread of this process may have fetched it while this one
-      -- waited for the lock
-      again <- Map.lookup p . fst <$> readIORef fetched
-      case again of
-        Just path -> return path
-        Nothing -> do
-          path <- fetch p
-          atomicModifyIORef' fetched (\(m, n) -> ((Map.insert p path m, n + 1), ()))
-          return path
+  -- under the lock, another thread or process may have fetched it while
+  -- this one waited
+  path <- known p >>= maybe (withLock lockName (known p >>= maybe fetchNow return)) return
+  atomicModifyIORef' fetched (\(m, n) -> ((Map.insert p path m, n), ()))
+  return path
+  where
+    lockName = "nix-" <> filter isAlphaNum nixVolume
+    fetchNow = do
+      path <- fetch p
+      atomicModifyIORef' fetched (\(m, n) -> ((m, n + 1), ()))
+      folder <- recordFolder
+      writeRecord folder p path
+      return path
+
+-- | Where the program is known to be: fetched by this process, or by
+-- another one of the machine that recorded it, if it is still in the volume
+known :: FlakeProgram -> IO (Maybe FilePath)
+known p =
+  Map.lookup p . fst <$> readIORef fetched >>= \case
+    Just path -> return (Just path)
+    Nothing -> do
+      recorded <- recordFolder >>= (`readRecord` p)
+      case recorded of
+        Just path -> listToMaybe <$> inVolume [path]
+        Nothing -> return Nothing
+
+{- Records of fetches -}
+
+-- | Whether a reference of a flake names content that never changes, so
+-- that a program fetched from it is the same for every process, and the
+-- machine may remember it: a commit given in full, as the revision of
+-- @github:owner\/repo\/REV@ (or of @gitlab:@ or @sourcehut:@) or as a
+-- @rev=@ parameter, or a @narHash=@ parameter. A folder of the machine, a
+-- branch or a tag can change.
+pinned :: String -> Bool
+pinned flake = case break (== ':') flake of
+  (scheme, ':' : rest) ->
+    let (path, query) = break (== '?') rest
+        parameters = [(key, drop 1 value) | (key, value) <- break (== '=') <$> splitOn '&' (drop 1 query)]
+        inPath =
+          scheme `elem` ["github", "gitlab", "sourcehut"] && case splitOn '/' path of
+            [_, _, rev] -> isCommit rev
+            _ -> False
+     in inPath || any isCommit (lookupAll "rev" parameters) || not (null (lookupAll "narHash" parameters))
+  _ -> False
+  where
+    isCommit rev = length rev == 40 && all isHexDigit rev
+    lookupAll key = map snd . filter ((== key) . fst)
+    splitOn c s = case break (== c) s of
+      (part, _ : more) -> part : splitOn c more
+      (part, []) -> [part]
+
+-- | The folder of the records: @testbed\/flakes@ in the cache folder of the
+-- user, which @XDG_CACHE_HOME@ chooses
+recordFolder :: IO FilePath
+recordFolder = getXdgDirectory XdgCache ("testbed" </> "flakes")
+
+-- | What a record says of the program: the volume, the flake, the
+-- attribute and the program, one a line. A record names them in full, so
+-- that two programs whose records have the same file name cannot be taken
+-- for each other.
+recordKey :: FlakeProgram -> [String]
+recordKey p = [nixVolume, p.flake, p.attribute, p.program]
+
+-- | The file of the record of a program in the folder: the first 32 hex
+-- digits of the SHA-256 of what it says of the program
+recordFile :: FilePath -> FlakeProgram -> FilePath
+recordFile folder p = folder </> concatMap (printf "%02x") (B.unpack (B.take 16 digest))
+  where
+    digest = SHA256.hash (C.pack (unlines (recordKey p)))
+
+-- | The path of the program that a fetch recorded in the folder, if the
+-- flake is pinned and the record is there and names this program. A record
+-- that cannot be read is no record.
+readRecord :: FilePath -> FlakeProgram -> IO (Maybe FilePath)
+readRecord folder p
+  | not (pinned p.flake) = return Nothing
+  | otherwise = do
+      content <- try (readFile' (recordFile folder p)) :: IO (Either IOException String)
+      return $ case lines <$> content of
+        Right said | Just [path] <- stripPrefix (recordKey p) said -> Just path
+        _ -> Nothing
+
+-- | Record in the folder the path of a program that a fetch found, if its
+-- flake is pinned. The file is written aside and then renamed, so that a
+-- process that reads it meanwhile finds it whole or not at all.
+writeRecord :: FilePath -> FlakeProgram -> FilePath -> IO ()
+writeRecord folder p path
+  | not (pinned p.flake) = return ()
+  | otherwise = do
+      createDirectoryIfMissing True folder
+      process <- getProcessID
+      let file = recordFile folder p
+          aside = file <> "." <> show process
+      writeFile aside (unlines (recordKey p <> [path]))
+      renameFile aside file
 
 -- | Run Nix in a container to fetch a program into the volume, and find the
 -- program in the outputs.
@@ -200,19 +312,27 @@ fetch p = do
     ExitSuccess -> do
       let outs = lines out
           candidates = [o </> p.program | o <- outs]
-      -- ls prints the ones that exist, and complains of the others
-      m <- nextNumber
-      let lister = "tb-" <> runName <> "-" <> show m <> "-fetch"
-      (_, found, _) <-
-        withNamedContainer lister . engineStatus 120 $
-          ["run", "--rm", "--name", lister, "--label", runLabel <> "=" <> runName]
-            <> ["--network", "none", "--volume", nixVolume <> ":/nix:ro", flakeBase, "ls", "-1d"]
-            <> candidates
-      case filter (`elem` candidates) (lines found) of
+      found <- inVolume candidates
+      case found of
         path : _ -> return path
         [] -> throwIO (NoProgram p outs)
   where
     lastLines k = reverse . take k . reverse . lines
+
+-- | Those of the paths that are in the volume, which a container of
+-- 'flakeBase' lists, with the volume read-only and no network
+inVolume :: [FilePath] -> IO [FilePath]
+inVolume paths = do
+  _ <- ensureImage (Registry flakeBase)
+  m <- nextNumber
+  let lister = "tb-" <> runName <> "-" <> show m <> "-fetch"
+  -- ls prints the ones that exist, and complains of the others
+  (_, found, _) <-
+    withNamedContainer lister . engineStatus 120 $
+      ["run", "--rm", "--name", lister, "--label", runLabel <> "=" <> runName]
+        <> ["--network", "none", "--volume", nixVolume <> ":/nix:ro", flakeBase, "ls", "-1d"]
+        <> paths
+  return (filter (`elem` paths) (lines found))
 
 -- | The reference of a flake as Nix in the container sees it, and the
 -- arguments that mount its folder there if it is one of the machine. Every
