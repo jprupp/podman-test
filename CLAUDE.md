@@ -12,7 +12,8 @@ compiles everything again.
 - All tests: `haskell-dev test`. The tests of groups need Podman or Docker
   (`TESTBED_ENGINE` chooses; Podman first) and are pending
   where `engineUsable` says it cannot run. The tests of plain processes
-  (`Testbed.ProcessSpec`, `TestbedSpec`, the plain half of `Testbed.ToolSpec`)
+  (`Testbed.ProcessSpec`, `TestbedSpec`, `Testbed.Container.FlakeSpec`, the
+  plain half of `Testbed.ToolSpec`)
   need only `python3` (and `cat`, `touch`, `sleep`), and run in the sandbox of
   `nix build` too, which leaves the groups pending.
 - One group: `haskell-dev test --match "/Testbed.Container/endpoints/"`
@@ -31,8 +32,10 @@ compiles everything again.
 Update the documentation a change affects in the same commit, and say so when a
 change needs none:
 
-- `README.md`: features, installation, examples (they must compile), module
-  overview, caveats.
+- `README.md`: installation, examples (they must compile), the tables of what the
+  library offers and of settings, limits, troubleshooting. One home for each
+  fact: the README says how to use the library, Haddock says how each piece
+  behaves and why; do not repeat a module header in the README, link to it.
 - `CHANGELOG.md`: under the next version, in
   [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 - Haddock in `src`: every new declaration, and any comment the change made
