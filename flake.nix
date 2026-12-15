@@ -18,7 +18,7 @@
   outputs = { self, nixpkgs }:
     let
       inherit (nixpkgs) lib;
-      # x86_64-linux is the one built and tested; aarch64-linux evaluates
+      # x86_64-linux is the one built and tested; aarch64-linux only evaluates
       systems = [ "x86_64-linux" "aarch64-linux" ];
       perSystem = lib.genAttrs systems (system:
         let
@@ -29,8 +29,8 @@
             {
               # Nix runs the tests of the package in its build (doCheck, the
               # default of nixpkgs). The source is only what the build and
-              # the tests read, so that a change of the README builds
-              # nothing.
+              # the tests read, so that a change outside src, test and the
+              # cabal file builds nothing.
               #
               # The sandbox has no container engine, so the tests of containers are
               # pending there (TESTBED_NO_CONTAINERS says so without asking one). The

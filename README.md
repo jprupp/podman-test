@@ -6,7 +6,7 @@
 External programs for Haskell test suites: a database, a cache, a node, a
 validator. One test, written once, runs them two ways.
 
-- **Under Nix**, tests run inside the Nix build container like every other Nix
+- **Under Nix**, tests run in the sandbox of the Nix build like every other Nix
   package. The programs they depend on run there as plain processes, from their
   paths in the Nix store, which the testbed package starts, waits for and stops.
 - **Under Stack or Cabal**, the testbed package runs the same programs from a
@@ -14,8 +14,8 @@ validator. One test, written once, runs them two ways.
   no Nix.
 
 The library is plain `IO`, in the shape of `bracket`, so it works with any test
-framework. A test asks for a program and gets an address, a Unix socket or a
-port of the loopback interface, and does not know which way is behind it.
+framework. A test asks for a program and gets an address (a Unix socket or a
+port of the loopback interface), and does not know which way is behind it.
 
 [Changelog](CHANGELOG.md) | [Report a bug](https://github.com/jprupp/testbed/issues)
 
@@ -52,6 +52,10 @@ A Nix build needs nothing more. Stack and Cabal need Podman 4 or later, rootless
 One module that starts Valkey, sends `PING` and prints the answer. A
 `Service` holds both ways of running one program: a function from the path in
 the Nix store to a `Process`, and a group of containers.
+
+It needs `testbed`, `network` and `bytestring` as dependencies and GHC2021 as
+the language. Keep the version in step on both sides: `AskVersion` fails with
+`WrongVersion` when the program is not 9.2.0.
 
 ```haskell
 module Main (main) where
@@ -155,6 +159,8 @@ as it is.
 | none set | groups of containers |
 | some set | an error that names which are set and which are not |
 | none set, and no engine can run | an error that says why: never a skip |
+| one set to a path that is not absolute | `NotAbsolute`, naming the variable |
+| a variable the `Service` names but `chooseRunner` was not given | `Unnamed` |
 
 A test that needs more than an address, such as a restart, matches on the `Runner`
 and calls that runner's own functions.
@@ -264,7 +270,7 @@ valkeyFlake =
   program then starts it from the volume, with no Nix step.
 - **Remembered.** A flake pinned to a full commit (or a `rev=` or `narHash=`)
   gives the same program for ever, so its path is recorded in
-  `~/.cache/testbed/flakes` and later processes of the machine run no Nix.
+  `$XDG_CACHE_HOME/testbed/flakes` (usually `~/.cache/testbed/flakes`) and later processes of the machine run no Nix.
 - **Caches and builds.** Nix takes caches from the flake's `nixConfig`.
   `BuildsRefused` makes a program that no cache holds fail at once with
   `FetchFailed`, instead of compiling for an hour.
@@ -322,7 +328,7 @@ spec = do
       Right () -> withContainer valkeyFlake $ \p -> pure ()
 ```
 
-`TESTBED_NO_CONTAINERS` skips them on purpose. To share one group among tests,
+`TESTBED_NO_CONTAINERS` skips the tests of containers on purpose. To share one group among tests,
 use hspec's `aroundAll (withContainer valkeyFlake)`.
 
 ## A program run once
@@ -366,7 +372,7 @@ A tool that fails gives an answer: read its exit code. One that does not end in
 | --- | --- |
 | your own, such as `MYAPP_TEST_VALKEY` | the path of a program in the Nix store: set means plain processes |
 | `TESTBED_ENGINE` | `podman` or `docker`: the engine to use. Unset: Podman if it can run, else Docker |
-| `TESTBED_NO_CONTAINERS` | set to skip the tests of containers on purpose (`engineUsable` says so) |
+| `TESTBED_NO_CONTAINERS` | skips the tests of containers: `engineUsable` says so; `chooseRunner` alone still says `NoRunner` |
 | `TESTBED_CONTAINER_DIR` | the base folder of the groups' sockets; default `$XDG_RUNTIME_DIR/testbed` |
 | `TESTBED_PROCESS_DIR` | the base folder of plain processes; default `$XDG_RUNTIME_DIR/test-process` |
 
@@ -392,7 +398,7 @@ refused with `UnsafeFolder`.
 
 ### Docker
 
-Each Podman command shown here has a Docker twin. `TESTBED_ENGINE=docker`
+Most Podman commands shown here have a Docker twin. `TESTBED_ENGINE=docker`
 chooses it. Docker has no pods, so the first container of a group holds the
 group's network and publishes its ports; the others join it. They start only
 while the first runs, so put the service that runs longest first. Docker runs
@@ -407,7 +413,7 @@ an image that must start as root. `whichEngine` says which engine a run uses.
 | `podman info failed` | rootless Podman is not set up | run `podman info` to see why |
 | a group is not ready | its logs are on the standard error | give `readyWithin` more seconds |
 | connection refused on a socket | the service made it for its user only | open it to everyone |
-| `UnsafeFolder` | another user made the base folder | remove it, or set `TESTBED_CONTAINER_DIR` |
+| `UnsafeFolder` | another user made the base folder | remove it, or set `TESTBED_CONTAINER_DIR` or `TESTBED_PROCESS_DIR` |
 | `FetchFailed` | Nix could not fetch; "local builds are disabled": no cache has it | add a cache, or allow builds |
 | `WrongVersion` | the program is not the expected build | the flake's input changed, or the path is wrong |
 | `SomeSet` | some variables of the programs are set, not all | set all of them, or none |
@@ -415,7 +421,8 @@ an image that must start as root. `whichEngine` says which engine a run uses.
 
 A run that was killed leaves groups that the next run removes. To see them:
 `podman pod ps --filter label=testbed.run`, and `podman ps -a --filter
-label=testbed.run` for the standalone containers of fetches and tools.
+label=testbed.run` for the standalone containers of fetches and tools (with
+Docker, `docker ps -a --filter label=testbed.run` shows both).
 
 ## Development
 
