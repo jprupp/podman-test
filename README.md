@@ -47,6 +47,9 @@ the overlay (for 0.2.0, `callHackage "testbed" "0.2.0" { }`).
 A Nix build needs nothing more. Stack and Cabal need Podman 4 or later, rootless
 (Docker works too: see [Docker](#docker)). Linux only.
 
+Build the program or the test suite with `-threaded`. Without it the runtime
+blocks in the wait for a process, and no time limit can fire.
+
 ## A first example: Valkey, both ways
 
 One module that starts Valkey, sends `PING` and prints the answer. A
