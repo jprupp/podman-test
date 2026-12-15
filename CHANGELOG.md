@@ -25,6 +25,7 @@ and this project adheres to the
 - `Engine` (`Podman`, `Docker`), `engineName`, `whichEngine`, `userOptions`,
   `engineChoice`, `findProgram`; `groupLabel`, the label `testbed.group` that
   every container of a group carries.
+- `removeContainer` and `withNamedContainer` in `Testbed.Container.Run`.
 
 ### Changed
 - `TESTBED_ENGINE` takes `podman` or `docker`, no longer the path of a program:
@@ -34,6 +35,9 @@ and this project adheres to the
 - `EngineFailed` and `EngineTimedOut` carry the `Engine`.
 - Images are built without `--layers`, which is Podman's default and which
   Docker does not have.
+- Documentation: the README leads with the Nix way and the container way of one
+  test, has one example that runs both, and tells each fact once; the Haddock
+  examples compile; every module says `Linux` for portability.
 
 ### Fixed
 - The containers of tools and of fetches (`run --rm --name tb-RUN-N-tool` or
@@ -51,11 +55,11 @@ and this project adheres to the
 
 ## [0.2.0] - 2026-12-13
 
-The first release of testbed. It starts at 0.2.0 because version 0.1.0 and the tag v0.1.0 belong to podman-test, which testbed replaces.
-
-Replaces podman-test 0.3.1 (unreleased) / 0.1.0 (Hackage). The package runs
-external programs for tests, as plain processes or in containers; Podman is
-its one container engine for now. Its history is that of podman-test, in git.
+The first release of testbed. It starts at 0.2.0 because version 0.1.0 and the
+tag v0.1.0 belong to podman-test, which testbed replaces: it replaces podman-test
+0.3.1 (unreleased) and 0.1.0 (Hackage). The package runs external programs for
+tests, as plain processes or in containers; Podman is its one container engine
+for now. Its history is that of podman-test, in git.
 
 ### Changed
 - Package and repository: `podman-test` → `testbed`.

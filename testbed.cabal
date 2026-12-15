@@ -8,12 +8,14 @@ name:           testbed
 version:        0.2.0
 synopsis:       External programs for tests, as plain processes or in containers, reached through Unix sockets
 description:    Run the external programs that a test needs, such as a database or a
-                node, for as long as the test does, from any test framework: as plain
-                processes from their paths in the Nix store, or in rootless containers,
-                whose engine is Podman for now. Every run of the tests has its own
-                folder of Unix sockets, so test processes run in parallel without
-                sharing ports; TCP ports on the loopback interface are there when a
-                client needs them. What a dead run left behind is removed by the next.
+                node, for as long as the test does, from any test framework. Tests run
+                inside the Nix build container like every other Nix package, with the
+                programs as plain processes from their paths in the Nix store. On Stack
+                and Cabal builds the same programs run from a Nix environment inside a
+                Podman (or Docker) container. Every run of the tests has its own folder
+                of Unix sockets, so test processes run in parallel without sharing
+                ports; TCP ports on the loopback interface are there when a client needs
+                them. What a dead run left behind is removed by the next.
 category:       Testing
 stability:      experimental
 homepage:       https://github.com/jprupp/testbed#readme

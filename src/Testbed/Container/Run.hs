@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- What sets one run of the tests apart from every other: its name, its
 -- folder of sockets, the names of its containers, and the clean-up of what

@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- The images that containers run: one of a registry, one built from a
 -- recipe that the tests carry, or a small base image that runs a program of
@@ -96,8 +96,8 @@ data ImageSpec = ImageSpec
 data FlakeProgram = FlakeProgram
   { -- | the flake: a folder of the machine, as a path such as
     -- @test\/flake@, or a reference that Nix fetches, such as
-    -- @github:owner\/repo\/REV@. A reference has a scheme, a name and a
-    -- colon before its first slash; anything else is a folder.
+    -- @github:owner\/repo\/REV@. A reference starts with a scheme and a
+    -- colon, as in @github:owner\/repo@; anything else is a folder.
     flake :: !String,
     -- | the attribute of the flake, such as @valkey@ or
     -- @packages.x86_64-linux.valkey@, as @nix build FLAKE#ATTRIBUTE@ takes
