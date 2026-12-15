@@ -10,7 +10,7 @@
 -- runs, whatever starts its services: its name, whether another run is still
 -- going, the start time of a process, and folders that are the user's alone.
 -- Both runners use it: "Testbed.Process" for plain processes and
--- "Testbed.Container.Run" for groups. It has nothing about Podman in it.
+-- "Testbed.Container.Run" for groups. It has nothing about containers in it.
 --
 -- = A run
 --

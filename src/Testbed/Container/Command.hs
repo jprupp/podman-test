@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- Running the command of the container engine, Podman or Docker, and
 -- finding out which one can run.

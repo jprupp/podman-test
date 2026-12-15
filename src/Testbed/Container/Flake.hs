@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- Programs of Nix flakes, run in a container engine by a machine that need not have Nix:
 -- Nix runs inside a container, once, and the program runs from what it
@@ -88,8 +88,6 @@
 --   visits every file in it.
 -- * The flake must have a lock file that is up to date: it is mounted
 --   read-only, and Nix is told not to change the lock.
--- * A fetch container that a killed run left running is not removed by the
---   next run, as groups are; it ends when Nix does.
 module Testbed.Container.Flake
   ( -- * Fetching
     realise,

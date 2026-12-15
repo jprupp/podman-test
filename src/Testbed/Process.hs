@@ -8,7 +8,7 @@
 --
 -- The programs that a test needs, such as a database or a node, run as plain
 -- processes: the other runner of the library, beside the groups of
--- "Testbed.Container". It has nothing about Podman in it.
+-- "Testbed.Container". It has nothing about containers in it.
 --
 -- = Purpose
 --
@@ -76,6 +76,7 @@
 -- A Python that answers on a Unix socket of its folder:
 --
 -- @
+-- import Network.Socket (close)
 -- import Testbed.Address (connectTo)
 -- import Testbed.Process
 --
@@ -84,14 +85,16 @@
 --   (process \"echo\" \"\/nix\/store\/...-python3\/bin\/python3\" (AskVersion [\"--version\"] \"Python 3.13.9\"))
 --     { listen = ListenOnSocket \"echo.sock\",
 --       arguments = \\p -> [inFolder p \"echo.py\", inFolder p \"echo.sock\"],
---       files = \\_ -> [(\"echo.py\", script)],
+--       files = \\_ -> [(\"echo.py\", script), (\"password\", \"4f1c...\")],
 --       ready = ReadyOnConnect
 --     }
 --
+-- script :: String
+-- script = \"...\"
+--
 -- main :: IO ()
--- main = withProcess echo $ \\r -> do
---   s <- connectTo (processAddress r)
---   ...
+-- main = withProcess echo $ \\r ->
+--   connectTo (processAddress r) >>= close
 -- @
 --
 -- = Limits
@@ -305,7 +308,10 @@ instance Show Ready where
 -- | What a program is given to start: its folder, and the address where it
 -- must listen.
 data Place = Place
-  { folder :: !FilePath,
+  { -- | the private folder of the program, which is its working folder
+    folder :: !FilePath,
+    -- | where it must listen: a socket of its folder or a port of the loopback
+    -- interface
     address :: !Address
   }
   deriving (Eq, Show)

@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- Where a test reaches a service: a Unix socket or a port of the loopback
 -- interface. Both runners of the library give their services this one
@@ -12,8 +12,8 @@
 -- whether a container or a plain process stands behind the address
 -- ("Testbed.Container", "Testbed.Process", "Testbed").
 --
--- It is a module of its own, with nothing about Podman in it, so that the
--- plain-process runner can use it without depending on Podman.
+-- It is a module of its own, with nothing about containers in it, so that
+-- the plain-process runner can use it without depending on them.
 module Testbed.Address
   ( Address (..),
     sockAddr,

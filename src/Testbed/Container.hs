@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- Containers for tests, in Podman or Docker: the services that a test
 -- needs, such as a database, a cache or a node, run in containers for as
@@ -29,7 +29,8 @@
 --   endpoint of a service is a socket in it. Tests that run at once have
 --   folders of their own, so they cannot meet, and no port of the machine is
 --   taken. A service that can listen on a Unix socket does so ('Native'). A
---   group whose endpoints are all sockets has no network at all.
+--   group whose endpoints are all sockets has no network beyond itself: its
+--   containers still share @localhost@.
 --
 -- * __TCP where a client needs it.__ Some clients can only connect to a host
 --   and a port. A 'Published' endpoint is published on a port of
@@ -64,28 +65,34 @@
 --
 -- = Example
 --
--- A Redis that listens on a socket of the group:
+-- Valkey, a program of a Nix flake, which listens on a socket of the group:
 --
 -- @
--- import Network.Socket (Socket)
+-- import Data.ByteString.Char8 qualified as C
+-- import Network.Socket (close)
+-- import Network.Socket.ByteString (recv, sendAll)
 -- import Testbed.Container
 --
--- redis :: GroupSpec
--- redis =
---   group
---     "redis"
---     [ (container "redis" (Registry "docker.io\/library\/redis:7-alpine"))
+-- valkey :: GroupSpec
+-- valkey =
+--   containerGroup
+--     \"valkey\"
+--     [ (container \"valkey\" (Flake (flakeProgram nixpkgs \"valkey\" \"bin\/valkey-server\")))
 --         { command =
---             [ "redis-server", "--port", "0", "--save", ""
---             , "--unixsocket", socketInside "redis", "--unixsocketperm", "777" ]
---         , endpoints = [Native "redis"]
+--             [ \"--port\", \"0\", \"--save\", \"\"
+--             , \"--unixsocket\", socketInside \"valkey\", \"--unixsocketperm\", \"777\" ]
+--         , endpoints = [Native \"valkey\"]
 --         }
 --     ]
+--   where
+--     nixpkgs = \"github:NixOS\/nixpkgs\/nixos-26.11\"
 --
 -- main :: IO ()
--- main = withGroup redis $ \\p -> do
---   s <- connectTo (address p "redis")
---   ...
+-- main = withGroup valkey $ \\p -> do
+--   s <- connectTo (address p \"valkey\")
+--   sendAll s (C.pack \"PING\\r\\n\")
+--   recv s 64 >>= C.putStr
+--   close s
 -- @
 --
 -- = Requirements and limits
@@ -114,8 +121,6 @@
 -- * The folders of the groups are open to everyone, for those services, under
 --   a base folder that is the user's alone: one that another user made, or a
 --   link, is refused with t'UnsafeFolder'.
--- * On macOS, both engines run their containers in a virtual machine,
---   whose shared folders do not carry sockets: use 'Published' endpoints there.
 module Testbed.Container
   ( -- * Groups
     GroupSpec (..),
@@ -217,7 +222,8 @@ data GroupSpec = GroupSpec
     -- | its containers, started in this order
     containers :: ![ContainerSpec],
     -- | whether its containers may reach the network beyond the group. Without
-    -- it, and without 'Published' endpoints, the group has no network at all.
+    -- it, and without 'Published' endpoints, the group has no network beyond
+    -- itself.
     outgoing :: !Bool,
     -- | what must hold before the group is given to the action, checked in
     -- this order
@@ -245,6 +251,8 @@ data ContainerSpec = ContainerSpec
   { -- | a short name, unique in the group, of lowercase letters, digits and
     -- dashes: the container is @GROUP-NAME@
     name :: !String,
+    -- | what it runs: a program of a Nix flake, an image of a registry, or an
+    -- image built from a recipe
     image :: !Image,
     -- | the entry point instead of that of the image, if any
     entrypoint :: !(Maybe String),

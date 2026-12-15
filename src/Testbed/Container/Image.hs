@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- The images that containers run: one of a registry, one built from a
 -- recipe that the tests carry, or a small base image that runs a program of

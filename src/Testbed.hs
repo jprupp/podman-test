@@ -39,6 +39,54 @@
 -- restart, the log of a container) uses its own runner's functions after
 -- matching on 'Runner'. This module only makes the choice and, for the
 -- common case of one program and one address, 'withService'.
+--
+-- = Example
+--
+-- Valkey, as a plain process under Nix and in a container elsewhere (the
+-- README has the same module, with the Nix lines that set the variable):
+--
+-- @
+-- import Control.Exception (bracket)
+-- import Data.ByteString.Char8 qualified as C
+-- import Network.Socket (close)
+-- import Network.Socket.ByteString (recv, sendAll)
+-- import Testbed (Service (..), chooseRunner, withService)
+-- import Testbed.Container
+-- import Testbed.Process qualified as P
+--
+-- valkey :: Service
+-- valkey =
+--   Service
+--     { variable = \"MYAPP_TEST_VALKEY\",
+--       process = \\path ->
+--         (P.process \"valkey\" path (P.AskVersion [\"--version\"] \"v=9.2.0\"))
+--           { P.arguments = \\p ->
+--               [\"--port\", \"0\", \"--save\", \"\", \"--unixsocket\", P.inFolder p \"valkey.sock\"]
+--           },
+--       group =
+--         containerGroup
+--           \"valkey\"
+--           [ (container \"valkey\" (Flake (flakeProgram nixpkgs \"valkey\" \"bin\/valkey-server\")))
+--               { command =
+--                   [ \"--port\", \"0\", \"--save\", \"\"
+--                   , \"--unixsocket\", socketInside \"valkey\", \"--unixsocketperm\", \"777\"
+--                   ],
+--                 endpoints = [Native \"valkey\"]
+--               }
+--           ],
+--       endpoint = \"valkey\"
+--     }
+--   where
+--     nixpkgs = \"github:NixOS\/nixpkgs\/66c57d8321982360dbdfea29dc7815778ae28b97\"
+--
+-- main :: IO ()
+-- main = do
+--   runner <- chooseRunner [\"MYAPP_TEST_VALKEY\"]
+--   withService runner valkey $ \\addr ->
+--     bracket (connectTo addr) close $ \\s -> do
+--       sendAll s (C.pack \"PING\\r\\n\")
+--       recv s 64 >>= C.putStr
+-- @
 module Testbed
   ( -- * Choosing
     Runner (..),

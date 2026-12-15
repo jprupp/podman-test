@@ -53,9 +53,9 @@
 --   and no network. Programs that need more belong in a group.
 -- * The path of the folder must not hold a colon or a comma, which
 --   the engine's @--volume@ cannot carry.
--- * A container is removed when the tool ends, ends in time or not, or when
---   the test is cancelled. Of a run that is killed, the next run removes it
---   ('Testbed.Container.Run.removeStaleRuns').
+-- * The container of a tool is removed however the call ends: in time or not,
+--   with an error, or cancelled. Of a run that is killed, the next run removes
+--   it ('Testbed.Container.Run.removeStaleRuns').
 module Testbed.Tool
   ( -- * Tools
     Tool (..),
