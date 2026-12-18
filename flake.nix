@@ -27,7 +27,7 @@
       # pending there (TESTBED_NO_CONTAINERS says so without asking one). The
       # tests of plain processes run, with the Python that TESTBED_PYTHON
       # names: naming it here makes it an input of the build.
-      testEnv = {
+      checkEnv = {
         TESTBED_NO_CONTAINERS = "1";
         TESTBED_PYTHON = "${pkgs.python3}/bin/python3";
       };
