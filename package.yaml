@@ -1,5 +1,5 @@
 name: testbed
-version: 0.3.0
+version: 0.3.1
 synopsis: External programs for tests, as plain processes or in containers, reached through Unix sockets
 description: |
   Run the external programs that a test needs, such as a database or a
