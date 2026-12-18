@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
+## [0.3.1] - Unreleased
+
+### Added
+- `publishedPort`, `labelsIn` and `recordedPaths`: what reads the output of
+  `port`, of `inspect`, and the records of fetches.
+
+### Changed
+- Far fewer calls of the engine for each group, which matter when many test
+  processes run at once and each call waits for the engine's locks: the
+  clean-up of dead runs reads the labels of all pods, and of all containers,
+  in one `inspect` each; a group reads all its published ports in one `port`
+  call, of an infra container that it names (`GROUP_infra`); `ensureImage`
+  asks the engine once for each image in a process; and the first check of a
+  recorded flake program lists every recorded program in one container, so
+  that a process runs one such container, not one for each program.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

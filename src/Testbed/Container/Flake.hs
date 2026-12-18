@@ -56,7 +56,10 @@
 -- machine: a fetch writes its path in a record, a small file of the cache
 -- folder of the user (@~\/.cache\/testbed\/flakes@). A process that finds a
 -- record checks that the program is in the volume, with a container that
--- lists it, and runs no Nix and takes no lock. Without the record, every
+-- lists it, and runs no Nix and takes no lock. That container lists every
+-- program that the records give for the volume, so that a process runs one
+-- such container for all of its programs, not one for each: under the load
+-- of many processes, each container costs seconds. Without the record, every
 -- process of a test suite ran Nix once for each of its programs, one
 -- process after the other under the lock: each fetch took a second or two,
 -- and downloaded the flake again, so that a suite of many processes spent
@@ -97,6 +100,7 @@ module Testbed.Container.Flake
 
     -- * Records of fetches
     readRecord,
+    recordedPaths,
     writeRecord,
 
     -- * Settings
@@ -106,17 +110,27 @@ module Testbed.Container.Flake
   )
 where
 
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (Exception, IOException, throwIO, try)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Char (isAlphaNum, isHexDigit)
+import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.List (stripPrefix)
+import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe)
-import System.Directory (XdgDirectory (..), createDirectoryIfMissing, getXdgDirectory, makeAbsolute, renameFile)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import System.Directory
+  ( XdgDirectory (..),
+    createDirectoryIfMissing,
+    getXdgDirectory,
+    listDirectory,
+    makeAbsolute,
+    renameFile,
+  )
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (readFile')
@@ -214,10 +228,33 @@ known p =
   Map.lookup p . fst <$> readIORef fetched >>= \case
     Just path -> return (Just path)
     Nothing -> do
-      recorded <- recordFolder >>= (`readRecord` p)
-      case recorded of
-        Just path -> listToMaybe <$> inVolume [path]
+      folder <- recordFolder
+      readRecord folder p >>= \case
+        Just path -> (\there -> if there then Just path else Nothing) <$> recordedInVolume folder path
         Nothing -> return Nothing
+
+-- | The recorded paths that this process has found in the volume.
+seen :: MVar (Set FilePath)
+seen = unsafePerformIO (newMVar Set.empty)
+{-# NOINLINE seen #-}
+
+-- | Whether a path that a record of the folder gives is in the volume. A
+-- process that has not found it there yet lists it, and with it every other
+-- path that the records give for the volume and that it has not found yet,
+-- in one container: the next program that the process asks for is then
+-- known without a container of its own. A path that is not in the volume is
+-- listed again the next time it is asked for, as a fetch may have put it
+-- there since. The threads of a process take turns, so that one listing
+-- serves them all.
+recordedInVolume :: FilePath -> FilePath -> IO Bool
+recordedInVolume folder path = modifyMVar seen $ \found ->
+  if Set.member path found
+    then return (found, True)
+    else do
+      others <- recordedPaths folder
+      listed <- inVolume (nub (path : filter (`Set.notMember` found) others))
+      let found' = Set.union found (Set.fromList listed)
+      return (found', Set.member path found')
 
 {- Records of fetches -}
 
@@ -270,11 +307,28 @@ recordFile folder p = folder </> concatMap (printf "%02x") (B.unpack (B.take 16 
 readRecord :: FilePath -> FlakeProgram -> IO (Maybe FilePath)
 readRecord folder p
   | not (pinned p.flake) = return Nothing
-  | otherwise = do
-      content <- try (readFile' (recordFile folder p)) :: IO (Either IOException String)
-      return $ case lines <$> content of
-        Right said | Just [path] <- stripPrefix (recordKey p) said -> Just path
+  | otherwise =
+      readRecordFile (recordFile folder p) <&> \case
+        Just (key, path) | key == recordKey p -> Just path
         _ -> Nothing
+
+-- | The paths that the records of the folder give for programs of
+-- 'nixVolume', in no order: what 'realise' lists in the volume at once.
+recordedPaths :: FilePath -> IO [FilePath]
+recordedPaths folder = do
+  files <- either (const []) id <$> (try (listDirectory folder) :: IO (Either IOException [FilePath]))
+  records <- mapM (readRecordFile . (folder </>)) files
+  return [path | Just (volume : _, path) <- records, volume == nixVolume]
+
+-- | What a file of a record says ('recordKey'), and the path that it
+-- gives: the last of its lines. A file that cannot be read, or that is
+-- empty, is no record.
+readRecordFile :: FilePath -> IO (Maybe ([String], FilePath))
+readRecordFile file = do
+  content <- try (readFile' file) :: IO (Either IOException String)
+  return $ case lines <$> content of
+    Right said@(_ : _) -> Just (init said, last said)
+    _ -> Nothing
 
 -- | Record in the folder the path of a program that a fetch found, if its
 -- flake is pinned. The file is written aside and then renamed, so that a

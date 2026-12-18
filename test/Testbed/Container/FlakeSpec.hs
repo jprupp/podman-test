@@ -1,11 +1,12 @@
 module Testbed.Container.FlakeSpec (spec) where
 
 import Control.Exception (bracket)
+import Data.List (sort)
 import System.Directory (createDirectory, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.Posix.Process (getProcessID)
 import Test.Hspec
-import Testbed.Container.Flake (pinned, readRecord, writeRecord)
+import Testbed.Container.Flake (pinned, readRecord, recordedPaths, writeRecord)
 import Testbed.Container.Image (FlakeProgram (..), flakeProgram)
 
 -- | Bitcoin Core of the flake of haskoin-store at one commit
@@ -76,3 +77,17 @@ spec = do
     it "gives no path where no fetch recorded one" $
       withRecords $
         \dir -> readRecord dir bitcoind `shouldReturn` Nothing
+
+    it "lists the paths that every record of the folder gives for the volume, and nothing else" $
+      withRecords $ \dir -> do
+        writeRecord dir bitcoind bitcoindPath
+        writeRecord dir bitcoind {program = "bin/bitcoin-cli"} bitcoinCliPath
+        -- a record of another volume, as an older image of Nix left it
+        writeFile (dir </> "0123") (unlines ["testbed-nix-000000000000", "f", "a", "bin/x", "/nix/store/x"])
+        writeFile (dir </> "empty") ""
+        sort <$> recordedPaths dir `shouldReturn` [bitcoinCliPath, bitcoindPath]
+
+    it "lists no paths in a folder that is not there" $
+      recordedPaths "/nonexistent/testbed-records" `shouldReturn` []
+  where
+    bitcoinCliPath = "/nix/store/w0gnzpbhimd50isrwbdixcpfr88dqqkf-bitcoind-32.1/bin/bitcoin-cli"

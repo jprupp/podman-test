@@ -181,7 +181,6 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, SomeException, bracket, bracketOnError, onException, throw, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Char (isDigit)
 import Data.List (isInfixOf, nub, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -202,6 +201,7 @@ import Testbed.Container.Command
     engineStatus,
     engineUsable,
     engineWithin,
+    publishedPort,
     userOptions,
     whichEngine,
   )
@@ -397,7 +397,8 @@ withGroup spec act = do
   bracket (create e spec full dir) (const (remove e full dir)) $ \_ -> do
     forM_ (zip4 spec.containers refs programs networks) $ \(c, ref, prog, net) ->
       start full dir c ref prog (net <> user)
-    addresses <- forM eps $ \ep -> (,) (endpointName ep) . (,) ep <$> addressOf e spec full dir ep
+    ports <- portsOf e spec full
+    addresses <- forM eps $ \ep -> (,) (endpointName ep) . (,) ep <$> addressOf e dir ports ep
     let p =
           Group
             { full,
@@ -453,16 +454,25 @@ isPublished = \case
 -- ('Testbed.Container.Run.privateFolder'), so no other user of the machine
 -- can enter it.
 --
--- The pod holds the network of the group, and publishes its ports. Docker has
--- no pods: there the first container holds the network ('networkArgs').
+-- The pod holds the network of the group, and publishes its ports. Its infra
+-- container, which holds them, gets a name of the group ('infraName'), so
+-- that its ports are asked of it without a call that looks for it. Docker
+-- has no pods: there the first container holds the network ('networkArgs').
 create :: Engine -> GroupSpec -> String -> FilePath -> IO ()
 create e spec full dir =
   bracketOnError (createDirectory dir >> setFileMode dir 0o777) (const (remove e full dir)) $ \_ ->
     case e of
       Podman ->
         void . engine $
-          ["pod", "create", "--name", full, "--label", runLabel <> "=" <> runName] <> groupNetwork spec
+          ["pod", "create", "--name", full, "--infra-name", infraName full, "--label", runLabel <> "=" <> runName]
+            <> groupNetwork spec
       Docker -> return ()
+
+-- | The name of the infra container of the pod of a group, the container
+-- that Podman keeps for the pod. An underscore keeps it apart from the
+-- containers of the group, whose names have none.
+infraName :: String -> String
+infraName full = full <> "_infra"
 
 -- | The network of a group, as options of @podman pod create@, or of
 -- @docker run@ for the first container of a group: none at all, unless it
@@ -546,27 +556,28 @@ start full dir c ref prog extra =
       <> [ref]
       <> c.command
 
--- | The address of an endpoint of a group that runs. The ports of a group are
--- published by the group itself, so the port of a 'Published' endpoint is
--- asked of the container that holds the network of the group: under Podman
--- the one that it keeps for the pod, which runs for as long as the group,
--- whatever its other containers do; under Docker the first container.
-addressOf :: Engine -> GroupSpec -> String -> FilePath -> Endpoint -> IO Address
-addressOf e spec full dir = \case
-  Native n -> return (UnixSocket (dir </> (n <> ".sock")))
-  Published _ p -> do
-    holder <- case (e, spec.containers) of
-      (Podman, _) -> engine ["pod", "inspect", full, "--format", "{{.InfraContainerID}}"]
-      (Docker, first : _) -> return (full <> "-" <> first.name)
+-- | What @port@ prints of the container that holds the network of a group,
+-- which publishes every port of the group: under Podman the infra container
+-- of the pod ('infraName'), which runs for as long as the group, whatever its
+-- other containers do; under Docker the first container. One call gives every
+-- port ('publishedPort'). A group that publishes no port asks nothing.
+portsOf :: Engine -> GroupSpec -> String -> IO String
+portsOf e spec full
+  | not (any isPublished [ep | c <- spec.containers, ep <- c.endpoints]) = return ""
+  | otherwise = case (e, spec.containers) of
+      (Podman, _) -> engine ["port", infraName full]
+      (Docker, first : _) -> engine ["port", full <> "-" <> first.name]
       (Docker, []) -> throwIO (BadSpec "a group needs a container")
-    out <- engine ["port", holder, show p <> "/tcp"]
-    case reverse (takeWhile (/= ':') (reverse (headOr "" (lines out)))) of
-      digits | not (null digits), all isDigit digits -> return (TcpPort "127.0.0.1" (read digits))
-      _ -> throwIO (BadSpec (engineName e <> " published port " <> show p <> " nowhere: " <> out))
-  where
-    headOr d = \case
-      x : _ -> x
-      [] -> d
+
+-- | The address of an endpoint of a group that runs: the socket of a
+-- 'Native' endpoint in the folder of the group, and the port on which a
+-- 'Published' one is published, from what 'portsOf' printed.
+addressOf :: Engine -> FilePath -> String -> Endpoint -> IO Address
+addressOf e dir ports = \case
+  Native n -> return (UnixSocket (dir </> (n <> ".sock")))
+  Published _ p -> case publishedPort p ports of
+    Just port -> return (TcpPort "127.0.0.1" port)
+    Nothing -> throwIO (BadSpec (engineName e <> " published port " <> show p <> " nowhere: " <> ports))
 
 -- | Wait until every 'Readiness' of a spec holds, in their order, and give
 -- up at the deadline of the spec. A container that stops on the way stops

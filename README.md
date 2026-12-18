@@ -273,7 +273,9 @@ valkeyFlake =
   program then starts it from the volume, with no Nix step.
 - **Remembered.** A flake pinned to a full commit (or a `rev=` or `narHash=`)
   gives the same program for ever, so its path is recorded in
-  `$XDG_CACHE_HOME/testbed/flakes` (usually `~/.cache/testbed/flakes`) and later processes of the machine run no Nix.
+  `$XDG_CACHE_HOME/testbed/flakes` (usually `~/.cache/testbed/flakes`) and
+  later processes of the machine run no Nix: each checks every recorded
+  program in the volume with one container.
 - **Caches and builds.** Nix takes caches from the flake's `nixConfig`.
   `BuildsRefused` makes a program that no cache holds fail at once with
   `FetchFailed`, instead of compiling for an hour.
@@ -311,7 +313,8 @@ nodeImage =
 An image the machine already has is named like one of a registry,
 `Registry "localhost/NAME:TAG"`; if it is missing, the group fails. A built image
 is tagged `localhost/NAME:HASH`, so a changed recipe is a new image. Pulling and
-building take a lock of the machine. The library never removes images:
+building take a lock of the machine, and a process asks the engine once about
+each image. The library never removes images:
 `podman image prune` does.
 
 ### Pending where there is no engine

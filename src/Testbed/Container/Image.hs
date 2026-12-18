@@ -30,6 +30,14 @@
 -- and building take a lock of the machine for the image ("Testbed.Container.Run"),
 -- and look again whether the image is there once they have it: the first
 -- process does the work, and the others find it done.
+--
+-- = Asked once in a process
+--
+-- Under load, each call of the engine waits for its locks, and costs up to
+-- seconds. So a process asks the engine about an image once: when it has
+-- found the image, or pulled or built it, it remembers the reference, and
+-- 'ensureImage' asks nothing more for it. An image that is removed while the
+-- process runs is not pulled again: the containers of the image fail to start.
 module Testbed.Container.Image
   ( Image (..),
     ImageSpec (..),
@@ -49,10 +57,14 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Char (isAlphaNum, toLower)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
+import System.IO.Unsafe (unsafePerformIO)
 import Testbed.Container.Command (Engine (..), engineStatus, engineWithin, whichEngine)
 import Testbed.Container.Run (nextNumber, runFolder, withLock)
 
@@ -162,17 +174,21 @@ imageReference (Built spec) = "localhost/" <> map clean spec.name <> ":" <> take
 -- | Make sure that the engine has the image, pulling or building it if it does
 -- not, and give its reference. One process of the machine does the work
 -- while the others wait for it. For a 'Flake' program this is 'flakeBase'
--- alone: the program is fetched by "Testbed.Container.Flake".
+-- alone: the program is fetched by "Testbed.Container.Flake". The engine is
+-- asked once for each reference in a process (the head of the module).
 ensureImage :: Image -> IO String
 ensureImage image = do
   let ref = imageReference image
-  have <- exists ref
-  unless have . withLock (lockName ref) $ do
-    -- another process may have made it while this one waited
-    again <- exists ref
-    unless again $ case image of
-      Built spec -> build ref spec
-      _ -> () <$ engineWithin 1800 ["pull", "--quiet", ref]
+  known <- Set.member ref <$> readIORef present
+  unless known $ do
+    have <- exists ref
+    unless have . withLock (lockName ref) $ do
+      -- another process may have made it while this one waited
+      again <- exists ref
+      unless again $ case image of
+        Built spec -> build ref spec
+        _ -> () <$ engineWithin 1800 ["pull", "--quiet", ref]
+    atomicModifyIORef' present (\refs -> (Set.insert ref refs, ()))
   return ref
   where
     -- Docker has no image exists; its image inspect fails the same way
@@ -183,6 +199,11 @@ ensureImage image = do
           Docker -> return ["image", "inspect", "--format", "{{.Id}}", ref]
       (\(code, _, _) -> code == ExitSuccess) <$> engineStatus 60 ask
     lockName ref = "image-" <> take 32 (concatMap (\w -> showHex w "") (B.unpack (SHA256.hash (C.pack ref))))
+
+-- | The references of the images that this process found, pulled or built.
+present :: IORef (Set String)
+present = unsafePerformIO (newIORef Set.empty)
+{-# NOINLINE present #-}
 
 -- | Build an image from its recipe, in a context folder of its own in the
 -- folder of this run, which is removed afterwards.
