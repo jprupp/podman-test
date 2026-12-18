@@ -76,6 +76,7 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Testbed.Container.CommandSpec
       Testbed.Container.FlakeSpec
       Testbed.ContainerSpec
       Testbed.ProcessSpec

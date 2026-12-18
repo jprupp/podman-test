@@ -59,6 +59,10 @@ module Testbed.Container.Command
     engineStatus,
     EngineError (..),
 
+    -- * Reading what it prints
+    publishedPort,
+    labelsIn,
+
     -- * Whether an engine can run
     engineUsable,
     enginePath,
@@ -77,9 +81,10 @@ module Testbed.Container.Command
 where
 
 import Control.Exception (Exception, throwIO)
-import Data.Char (isSpace)
+import Data.Char (isDigit, isSpace)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.List (dropWhileEnd, intercalate)
+import Data.List (dropWhileEnd, intercalate, stripPrefix)
+import Data.Maybe (listToMaybe)
 import System.Directory (doesFileExist, executable, getPermissions)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
@@ -150,6 +155,42 @@ engineStatus secs args =
       runFor secs program environment args >>= \case
         Nothing -> throwIO (EngineTimedOut e args secs)
         Just result -> return result
+
+-- | The port of the machine on which a TCP port of a container is published,
+-- from what @port CONTAINER@ prints when it is given no port: every mapping
+-- of the container, one a line, as @6379\/tcp -> 127.0.0.1:40595@, under Podman
+-- and Docker alike. Docker writes the mappings of IPv6 too, as
+-- @[::]:40595@, or @:::40595@ before its version 23: the port is what
+-- follows the last colon either way. The first mapping of the port is taken.
+--
+-- One call for every port of a group, where @port CONTAINER PORT@ would
+-- take one call for each.
+publishedPort :: Int -> String -> Maybe Int
+publishedPort port out =
+  listToMaybe
+    [ read digits
+    | (key, rest) <- break (== ' ') <$> lines out,
+      key == show port <> "/tcp",
+      Just hostAddress <- [stripPrefix " -> " rest],
+      let digits = reverse (takeWhile (/= ':') (reverse hostAddress)),
+      not (null digits),
+      all isDigit digits
+    ]
+
+-- | The value of a label of each container or pod that @inspect@ was asked
+-- about, by its name, from what it prints with a format of its name, a space
+-- and the value: one line an object. Docker writes the name of a container
+-- with a slash before it. An object that went away before the call has no
+-- line, and a line of a name that was not asked about is left out.
+--
+-- One @inspect@ of every object, where one of each would take a call for each.
+labelsIn :: [String] -> String -> [(String, String)]
+labelsIn names out =
+  [ (name, drop 1 rest)
+  | (written, rest) <- break (== ' ') <$> lines out,
+    let name = dropWhile (== '/') written,
+    name `elem` names
+  ]
 
 -- | Run a program in an environment, and give its exit code and outputs, or
 -- nothing if it did not end within so many seconds.

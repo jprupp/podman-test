@@ -87,7 +87,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Files (stdFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (..), defaultFileFlags, fdToHandle, openFd)
 import System.Posix.User (getEffectiveUserID)
-import Testbed.Container.Command (Engine (..), engine, engineWithin, whichEngine)
+import Testbed.Container.Command (Engine (..), engine, engineStatus, engineWithin, labelsIn, whichEngine)
 import Testbed.Process.Run (UnsafeFolder (..), alive, privateFolder, runName)
 
 -- | The label that every group and container of a run carries, with the name
@@ -190,34 +190,21 @@ removeStaleRuns = do
     -- Podman to the next, but podman pod inspect keeps them in a map in every
     -- one
     removePods lbl = do
-      pods <-
-        lines
-          <$> engine ["pod", "ps", "--filter", "label=" <> lbl, "--format", "{{.Name}}"]
-            `catch` \(_ :: SomeException) -> return []
-      forM_ pods $ \pod -> do
-        let labelOf = "{{index .Labels \"" <> lbl <> "\"}}"
-        label <- try @SomeException (engine ["pod", "inspect", pod, "--format", labelOf])
-        case label of
-          Right name | not (null name) -> do
-            going <- alive name
-            unless going . void $
-              try @SomeException (engine ["pod", "rm", "--force", "--time", "0", pod])
-          _ -> return ()
+      pods <- listed ["pod", "ps", "--filter", "label=" <> lbl, "--format", "{{.Name}}"]
+      runs <- runsOf ["pod", "inspect"] ".Labels" lbl pods
+      forM_ runs $ \(pod, name) -> do
+        going <- alive name
+        unless going . void $
+          try @SomeException (engine ["pod", "rm", "--force", "--time", "0", pod])
     -- every container of a run carries its label, those of groups and those
     -- of fetches alike
     removeContainers = do
-      names <-
-        lines
-          <$> engine ["ps", "--all", "--filter", "label=" <> runLabel, "--format", "{{.Names}}"]
-            `catch` \(_ :: SomeException) -> return []
-      forM_ names $ \c -> do
-        let labelOf = "{{index .Config.Labels \"" <> runLabel <> "\"}}"
-        label <- try @SomeException (engine ["container", "inspect", c, "--format", labelOf])
-        case label of
-          Right name | not (null name) -> do
-            going <- alive name
-            unless going $ removeContainer c
-          _ -> return ()
+      names <- listed ["ps", "--all", "--filter", "label=" <> runLabel, "--format", "{{.Names}}"]
+      runs <- runsOf ["container", "inspect"] ".Config.Labels" runLabel names
+      forM_ runs $ \(c, name) -> do
+        going <- alive name
+        unless going $ removeContainer c
+    listed args = lines <$> engine args `catch` \(_ :: SomeException) -> return []
     removeFolders base = do
       exists <- doesDirectoryExist base
       when exists $ do
@@ -225,6 +212,22 @@ removeStaleRuns = do
         forM_ [n | n <- names, n /= "locks"] $ \name -> do
           going <- alive name
           unless going . void $ try @SomeException (removeDirectoryRecursive (base </> name))
+
+-- | The run of each of these containers or pods that has one, from its
+-- label, asked of the engine in one @inspect@ of them all: @inspect@ with a
+-- field of labels, such as @[\"pod\", \"inspect\"]@ and @.Labels@. One that
+-- went away since it was listed, which fails the call, is left out, and the
+-- engine writes the others all the same ('labelsIn'). One whose label is
+-- empty has no run. A call that fails for every object gives none, so that
+-- nothing is removed.
+runsOf :: [String] -> String -> String -> [String] -> IO [(String, String)]
+runsOf _ _ _ [] = return []
+runsOf inspect field lbl names = do
+  let format = "{{.Name}} {{index " <> field <> " \"" <> lbl <> "\"}}"
+  answer <- try @SomeException (engineStatus 120 (inspect <> ["--format", format] <> names))
+  return $ case answer of
+    Right (_, out, _) -> filter (not . null . snd) (labelsIn names out)
+    Left _ -> []
 
 -- | Remove a container by its name, running or not, at once. A container
 -- that is not there, or that cannot be removed, is not an error: this is
